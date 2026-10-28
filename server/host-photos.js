@@ -13,13 +13,27 @@ export async function prepareHeadshot(value){
   return await image.rotate().resize(256,256,{fit:'cover'}).webp({quality:80}).toBuffer();
  }catch(error){if(error.status)throw error;fail(400,'Could not process the photo. Use a still JPG, PNG or WebP image.');}
 }
-export async function uploadHeadshot(data,env,putOverride){
- if(!env.BLOB_READ_WRITE_TOKEN)fail(503,'Connect a public Vercel Blob store to enable photo uploads.');
- const bytes=await prepareHeadshot(data),put=putOverride||(await import('@vercel/blob')).put;
- const result=await put('hosts/'+randomUUID()+'.webp',bytes,{access:'public',contentType:'image/webp',addRandomSuffix:true,token:env.BLOB_READ_WRITE_TOKEN});
- return result.url;
+function blobAuth(env){
+ const storeId=env.BLOB_STORE_ID?.trim();
+ // Let the SDK read Vercel's rotating request-context token on every operation.
+ if(storeId)return {storeId};
+ const token=env.BLOB_READ_WRITE_TOKEN?.trim();
+ if(token)return {token};
+ fail(503,'Connect a public Vercel Blob store to this project for Production, then redeploy. BLOB_STORE_ID or BLOB_READ_WRITE_TOKEN is missing.');
 }
-export async function removeHeadshot(url,env){
- if(!url||!env.BLOB_READ_WRITE_TOKEN)return;
- try{await(await import('@vercel/blob')).del(url,{token:env.BLOB_READ_WRITE_TOKEN});}catch{/* Other stores and already-removed files are not deleted by this token. */}
+function blobError(error){
+ if(error?.message?.includes('No blob credentials found'))fail(503,'The photo store has no usable credentials. Connect it to this project for Production, then redeploy. Let Vercel supply its automatic authentication.');
+ throw error;
+}
+export async function uploadHeadshot(data,env,putOverride){
+ const auth=blobAuth(env);
+ const bytes=await prepareHeadshot(data),put=putOverride||(await import('@vercel/blob')).put;
+ try{
+  const result=await put('hosts/'+randomUUID()+'.webp',bytes,{access:'public',contentType:'image/webp',addRandomSuffix:true,...auth});
+  return result.url;
+ }catch(error){blobError(error);}
+}
+export async function removeHeadshot(url,env,delOverride){
+ if(!url)return;
+ try{const auth=blobAuth(env),del=delOverride||(await import('@vercel/blob')).del;await del(url,auth);}catch{/* Other stores and already-removed files are not deleted by these credentials. */}
 }

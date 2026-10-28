@@ -4,7 +4,7 @@ import ExcelJS from 'exceljs';
 import sharp from 'sharp';
 import {fixture,env} from './helpers.js';
 import {hostWorkbook,parseHostFile} from '../server/host-import.js';
-import {prepareHeadshot,uploadHeadshot} from '../server/host-photos.js';
+import {prepareHeadshot,uploadHeadshot,removeHeadshot} from '../server/host-photos.js';
 import {photoUrl} from '../server/domain.js';
 import {createApi} from '../server/api.js';
 
@@ -38,4 +38,20 @@ test('host profiles expose designation and photo to guests while keeping contact
  const {visit}=await f.created({...f.input(),pocIds:[host.id]});await f.store.savePerson({...f.people[0],designation:'New title'});
  const detail=await f.store.detail(visit.id);assert.deepEqual(detail.visit.requested_names,['Priya Shah (Operations Head)']);
  }finally{await f.close();}
+});
+
+test('photo uploads and cleanup use connected-store authentication without a static token or manually copied OIDC token',async()=>{
+ const png=await sharp({create:{width:50,height:50,channels:3,background:'#ffffff'}}).png().toBuffer(),data=png.toString('base64'),url='https://test.public.blob.vercel-storage.com/hosts/test.webp';
+ let uploads=0,deletes=0;
+ const connected={...env,BLOB_STORE_ID:'store_connected',VERCEL_OIDC_TOKEN:'fictional-managed-token',BLOB_READ_WRITE_TOKEN:'obsolete-static-token'};
+ const put=async(path,bytes,options)=>{uploads++;assert.equal(options.storeId,'store_connected');assert(!('token' in options));assert(!('oidcToken' in options));assert.equal(options.access,'public');return{url};};
+ assert.equal(await uploadHeadshot(data,connected,put),url);
+ // Vercel can supply the rotating token through request context rather than env.
+ assert.equal(await uploadHeadshot(data,{...env,BLOB_STORE_ID:'store_connected'},put),url);
+ await removeHeadshot(url,connected,async(target,options)=>{deletes++;assert.equal(target,url);assert.deepEqual(options,{storeId:'store_connected'});});
+ await removeHeadshot(url,{...env,BLOB_READ_WRITE_TOKEN:'legacy-test-token'},async(target,options)=>{deletes++;assert.deepEqual(options,{token:'legacy-test-token'});});
+ assert.equal(uploads,2);assert.equal(deletes,2);
+ await assert.rejects(uploadHeadshot(data,{...env,BLOB_WEBHOOK_PUBLIC_KEY:'public-key-only'},put),/BLOB_STORE_ID or BLOB_READ_WRITE_TOKEN is missing/);
+ await assert.rejects(uploadHeadshot(data,connected,async()=>{throw new Error('Vercel Blob: No blob credentials found.');}),/no usable credentials/);
+ await assert.doesNotReject(removeHeadshot(url,connected,async()=>{throw new Error('Different store');}));
 });
