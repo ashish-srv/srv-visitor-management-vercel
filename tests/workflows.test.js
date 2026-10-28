@@ -10,10 +10,10 @@ function run(name,json,lookup={}){
  return new Function('$json','$','$input',source)(json,name=>({item:{json:lookup[name]},first:()=>({json:lookup[name]})}),{first:()=>({json}),all:()=>[{json}]});
 }
 test('generated workflows are inactive, contain no embedded credentials and have valid connections and JavaScript nodes',()=>{
- for(const file of ['01-delivery.json','02-whatsapp-actions.json']){
+ for(const file of ['01-delivery.json','02-whatsapp-actions.json','03-shared-whatsapp-router.json']){
   const w=JSON.parse(readFileSync(new URL('../n8n/'+file,import.meta.url),'utf8')),names=new Set(w.nodes.map(n=>n.name));
   assert.equal(w.active,false);assert.equal(names.size,w.nodes.length);
-  for(const n of w.nodes){assert.equal(n.credentials,undefined);if(n.type==='n8n-nodes-base.code')new Function('$json','$','$input',n.parameters.jsCode);}
+  for(const n of w.nodes){assert.equal(n.credentials,undefined);if(n.type==='n8n-nodes-base.code')new (Object.getPrototypeOf(async function(){}).constructor)('$json','$','$input',n.parameters.jsCode);}
   for(const [from,c]of Object.entries(w.connections)){assert(names.has(from));for(const branch of c.main)for(const edge of branch)assert(names.has(edge.node));}
  }
 });

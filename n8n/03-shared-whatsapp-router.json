@@ -1,0 +1,883 @@
+{
+  "name": "SRV Visitor 03 - Shared WhatsApp incoming router",
+  "active": false,
+  "nodes": [
+    {
+      "id": "meta-incoming-messages",
+      "name": "Meta incoming messages",
+      "type": "n8n-nodes-base.webhook",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "srv-shared-whatsapp-inbound",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "position": [
+        0,
+        0
+      ],
+      "typeVersion": 2.1
+    },
+    {
+      "id": "calculate-meta-signature",
+      "name": "Calculate Meta signature",
+      "type": "n8n-nodes-base.crypto",
+      "parameters": {
+        "action": "hmac",
+        "binaryData": true,
+        "binaryPropertyName": "data",
+        "type": "SHA256",
+        "dataPropertyName": "calculatedSignature",
+        "encoding": "hex"
+      },
+      "position": [
+        240,
+        0
+      ],
+      "typeVersion": 2,
+      "notesInFlow": true,
+      "notes": "Select the same saved Crypto credential on all three Crypto nodes. Hmac Secret must be the Meta App Secret for the app sending callbacks, not its access token or Reception app secret."
+    },
+    {
+      "id": "read-verified-meta-event",
+      "name": "Read verified Meta event",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{json:await (async function verifyMetaEvent(item, readRaw) {\n  const supplied = item?.json?.headers?.['x-hub-signature-256'];\n  const expected = item?.json?.calculatedSignature;\n  if (typeof supplied !== 'string' || !/^sha256=[a-f0-9]{64}$/.test(supplied) ||\n      typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) {\n    return { verified:false, statusCode:401 };\n  }\n  let difference = 0;\n  for (let i=0;i<64;i++) difference |= supplied.charCodeAt(i+7) ^ expected.charCodeAt(i);\n  if (difference) return { verified:false, statusCode:401 };\n  let raw;\n  try { raw = await readRaw(); } catch { return { verified:false, statusCode:503 }; }\n  if (!raw?.length || raw.length > 1048576) return { verified:false, statusCode:400 };\n  let envelope;\n  try { envelope = JSON.parse(raw.toString('utf8')); } catch { return { verified:false, statusCode:400 }; }\n  if (envelope?.object !== 'whatsapp_business_account' || !Array.isArray(envelope.entry)) {\n    return { verified:false, statusCode:400 };\n  }\n  // Forward only the bytes actually checked by Crypto, never an independently supplied JSON body.\n  return { verified:true, envelope };\n})($input.first(),()=>this.helpers.getBinaryDataBuffer(0,'data'))}];"
+      },
+      "position": [
+        480,
+        0
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "meta-signature-is-valid",
+      "name": "Meta signature is valid",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "Meta signature is valid",
+              "leftValue": "={{ $json.verified === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        720,
+        0
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "id": "reject-unverified-event",
+      "name": "Reject unverified event",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {ok:false} }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode || 401 }}"
+        }
+      },
+      "position": [
+        960,
+        220
+      ],
+      "typeVersion": 1.4
+    },
+    {
+      "id": "routing-configuration",
+      "name": "Routing configuration",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {json:{...$json,config:{phoneNumberId:'YOUR_PHONE_NUMBER_ID',visitorWebhookUrl:'https://YOUR-N8N-HOST/webhook/srv-visitor-whatsapp-action',csatWebhookUrl:'https://YOUR-N8N-HOST/webhook/csat-whatsapp-inbound'}}};"
+      },
+      "position": [
+        960,
+        -100
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "split-verified-messages",
+      "name": "Split verified messages",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return (function routeMetaMessages(event, config) {\n  if (event?.verified !== true) throw new Error('A verified Meta event is required before routing.');\n  const productionUrl = value => {\n    // URL is not exposed in every n8n Code sandbox. Accept ordinary n8n HTTPS\n    // production URLs without relying on imports, environment access or Node globals.\n    const match = typeof value==='string' && /^https:\\/\\/([a-z\\d.-]+(?::\\d{1,5})?)(\\/webhook\\/[a-z\\d_/-]+)$/i.exec(value);\n    if (!match || value.length>2048 || /\\s/.test(value) || match[1].toLowerCase()==='your-n8n-host' ||\n        match[2].replace(/\\/$/,'').endsWith('/srv-shared-whatsapp-inbound')) {\n      throw new Error('Use distinct HTTPS production webhook URLs, never the shared router or test URL.');\n    }\n    return value.replace(/\\/$/,'');\n  };\n  const visitorUrl = productionUrl(config?.visitorWebhookUrl), csatUrl = productionUrl(config?.csatWebhookUrl);\n  if (visitorUrl === csatUrl) throw new Error('Visitor and CSAT destinations must be different.');\n  if (typeof config?.phoneNumberId !== 'string' || !/^\\d+$/.test(config.phoneNumberId)) throw new Error('Configure the shared Meta phone-number ID.');\n  const jobs = [], seen = new Set(), envelope = event.envelope;\n  for (const entry of envelope.entry) for (const change of Array.isArray(entry?.changes)?entry.changes:[]) {\n    const value = change?.value;\n    if (change?.field !== 'messages' || value?.metadata?.phone_number_id !== config.phoneNumberId) continue;\n    for (const message of Array.isArray(value.messages)?value.messages:[]) {\n      if (typeof message?.id !== 'string' || !message.id || typeof message.from !== 'string' || !/^\\d+$/.test(message.from)) continue;\n      const key = message.from+':'+message.id;\n      if (seen.has(key)) continue;\n      seen.add(key);\n      const payloads = [message.button?.payload, message.interactive?.button_reply?.id];\n      // The entire rms| namespace is isolated, including malformed visitor payloads.\n      // The visitor app validates the action signature, intended host phone, expiry and final state.\n      if (payloads.some(payload=>typeof payload==='string' && payload.startsWith('rms|'))) {\n        jobs.push({ route:'visitor', targetUrl:visitorUrl, body:{ message } });\n      } else {\n        // The supplied CSAT router reads messages[0]. Split batches so each message keeps its\n        // original ID, timestamp, context and metadata, without leaking visitor-only messages.\n        const isolatedValue = { ...value, messages:[message] };\n        if (Array.isArray(value.contacts)) isolatedValue.contacts = value.contacts.filter(contact=>contact?.wa_id===message.from);\n        jobs.push({ route:'csat', targetUrl:csatUrl, body:{ ...envelope, entry:[{ ...entry, changes:[{ ...change, value:isolatedValue }] }] } });\n      }\n    }\n  }\n  // Status receipts have no message to process. Never treat them as approvals or CSAT text.\n  return jobs.length?jobs:[{ route:'ignore' }];\n})($input.first().json,$input.first().json.config).map(json=>({json,pairedItem:{item:0}}));"
+      },
+      "position": [
+        1200,
+        -100
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "one-incoming-message-at-a-time",
+      "name": "One incoming message at a time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "position": [
+        1440,
+        -100
+      ],
+      "typeVersion": 3
+    },
+    {
+      "id": "has-a-message-to-forward",
+      "name": "Has a message to forward",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "Has a message to forward",
+              "leftValue": "={{ $json.route !== 'ignore' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1660,
+        100
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "id": "is-visitor-button",
+      "name": "Is visitor button",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "Is visitor button",
+              "leftValue": "={{ $json.route === 'visitor' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1900,
+        0
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "id": "forward-visitor-button",
+      "name": "Forward visitor button",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.targetUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "position": [
+        2140,
+        -80
+      ],
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "visitor-forwarding-result",
+      "name": "Visitor forwarding result",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {json:(function routingResult(route, response) {\n  const status = Number(response?.statusCode || 0);\n  return { route, ok:!response?.error && status>=200 && status<300 };\n})('visitor',$json)};"
+      },
+      "position": [
+        2380,
+        -80
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "forward-csat-event",
+      "name": "Forward CSAT event",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.targetUrl }}",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "position": [
+        2140,
+        140
+      ],
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "csat-forwarding-result",
+      "name": "CSAT forwarding result",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {json:(function routingResult(route, response) {\n  const status = Number(response?.statusCode || 0);\n  return { route, ok:!response?.error && status>=200 && status<300 };\n})('csat',$json)};"
+      },
+      "position": [
+        2380,
+        140
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "ignore-status-receipt",
+      "name": "Ignore status receipt",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {json:{route:'ignore',ok:true}};"
+      },
+      "position": [
+        1900,
+        340
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "summarize-forwarding",
+      "name": "Summarize forwarding",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{json:(function summarizeRouting(results) {\n  const failed = results.some(result=>result?.ok!==true);\n  return { statusCode:failed?503:200, ok:!failed, processed:results.filter(result=>result.route!=='ignore').length };\n})($input.all().map(item=>item.json))}];"
+      },
+      "position": [
+        1660,
+        -320
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "respond-to-meta",
+      "name": "Respond to Meta",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {ok:$json.ok,processed:$json.processed} }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode }}"
+        }
+      },
+      "position": [
+        1900,
+        -320
+      ],
+      "typeVersion": 1.4
+    },
+    {
+      "id": "all-destinations-accepted",
+      "name": "All destinations accepted",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "All destinations accepted",
+              "leftValue": "={{ $json.ok === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        2140,
+        -320
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "id": "report-forwarding-failure",
+      "name": "Report forwarding failure",
+      "type": "n8n-nodes-base.stopAndError",
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "A WhatsApp routing destination did not accept its callback. Meta received HTTP 503 for retry; inspect the destination execution before manual replay."
+      },
+      "position": [
+        2380,
+        -300
+      ],
+      "typeVersion": 1
+    },
+    {
+      "id": "meta-verification-request",
+      "name": "Meta verification request",
+      "type": "n8n-nodes-base.webhook",
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "srv-shared-whatsapp-inbound",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "position": [
+        0,
+        620
+      ],
+      "typeVersion": 2.1
+    },
+    {
+      "id": "calculate-expected-verify-token",
+      "name": "Calculate expected verify token",
+      "type": "n8n-nodes-base.crypto",
+      "parameters": {
+        "action": "hmac",
+        "binaryData": false,
+        "value": "srv-shared-whatsapp-webhook-verification-v1",
+        "type": "SHA256",
+        "dataPropertyName": "metaVerifyToken",
+        "encoding": "hex"
+      },
+      "position": [
+        240,
+        620
+      ],
+      "typeVersion": 2,
+      "notesInFlow": true,
+      "notes": "Select the same saved Crypto credential on all three Crypto nodes. Hmac Secret must be the Meta App Secret for the app sending callbacks, not its access token or Reception app secret."
+    },
+    {
+      "id": "check-meta-verification",
+      "name": "Check Meta verification",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {json:(function checkVerificationRequest(query, expected) {\n  const supplied = query?.['hub.verify_token'];\n  const challenge = query?.['hub.challenge'];\n  if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected) ||\n      typeof supplied !== 'string' || supplied.length !== 64 ||\n      query?.['hub.mode'] !== 'subscribe' || typeof challenge !== 'string' || !/^\\d{1,512}$/.test(challenge)) {\n    return { valid:false, challenge:'' };\n  }\n  let difference = 0;\n  for (let i=0;i<64;i++) difference |= supplied.charCodeAt(i) ^ expected.charCodeAt(i);\n  return { valid:difference===0, challenge:difference===0?challenge:'' };\n})($json.query,$json.metaVerifyToken)};"
+      },
+      "position": [
+        480,
+        620
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "verification-token-matches",
+      "name": "Verification token matches",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "Verification token matches",
+              "leftValue": "={{ $json.valid === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        720,
+        620
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "id": "return-meta-challenge",
+      "name": "Return Meta challenge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.challenge }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "position": [
+        960,
+        520
+      ],
+      "typeVersion": 1.4
+    },
+    {
+      "id": "reject-verification-token",
+      "name": "Reject verification token",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "Verification failed",
+        "options": {
+          "responseCode": 403,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "position": [
+        960,
+        720
+      ],
+      "typeVersion": 1.4
+    },
+    {
+      "id": "prepare-callback-token",
+      "name": "Prepare callback token",
+      "type": "n8n-nodes-base.manualTrigger",
+      "parameters": {},
+      "position": [
+        0,
+        1000
+      ],
+      "typeVersion": 1
+    },
+    {
+      "id": "get-meta-verification-token",
+      "name": "Get Meta verification token",
+      "type": "n8n-nodes-base.crypto",
+      "parameters": {
+        "action": "hmac",
+        "binaryData": false,
+        "value": "srv-shared-whatsapp-webhook-verification-v1",
+        "type": "SHA256",
+        "dataPropertyName": "metaVerifyToken",
+        "encoding": "hex"
+      },
+      "position": [
+        240,
+        1000
+      ],
+      "typeVersion": 2,
+      "notesInFlow": true,
+      "notes": "Select the same saved Crypto credential on all three Crypto nodes. Hmac Secret must be the Meta App Secret for the app sending callbacks, not its access token or Reception app secret."
+    },
+    {
+      "id": "setup-notes",
+      "name": "Setup notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "parameters": {
+        "width": 560,
+        "height": 320,
+        "content": "## Shared WhatsApp receiving workflow (keep CSAT unchanged)\n1. Import INACTIVE; configure the two Production destination URLs and shared Phone Number ID.\n2. Forward visitor button: select Reception app secret. Forward CSAT event: no new credential (matches the supplied CSAT export).\n3. Select a saved Crypto credential with the Meta App Secret on all three Crypto nodes. Requires Crypto v2.\n4. Run Prepare callback token manually; copy metaVerifyToken from Get Meta verification token.\n5. Test both destinations and rollback before switching Meta callback. Use the POST Production URL as callback; GET has the same path. Do not alter the original CSAT webhook or activate a duplicate CSAT router.\nRead SHARED-WHATSAPP-SETUP.md."
+      },
+      "position": [
+        600,
+        1000
+      ],
+      "typeVersion": 1
+    }
+  ],
+  "connections": {
+    "Meta incoming messages": {
+      "main": [
+        [
+          {
+            "node": "Calculate Meta signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Meta signature": {
+      "main": [
+        [
+          {
+            "node": "Read verified Meta event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read verified Meta event": {
+      "main": [
+        [
+          {
+            "node": "Meta signature is valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Meta signature is valid": {
+      "main": [
+        [
+          {
+            "node": "Routing configuration",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject unverified event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Routing configuration": {
+      "main": [
+        [
+          {
+            "node": "Split verified messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split verified messages": {
+      "main": [
+        [
+          {
+            "node": "One incoming message at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One incoming message at a time": {
+      "main": [
+        [
+          {
+            "node": "Summarize forwarding",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Has a message to forward",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has a message to forward": {
+      "main": [
+        [
+          {
+            "node": "Is visitor button",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignore status receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is visitor button": {
+      "main": [
+        [
+          {
+            "node": "Forward visitor button",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Forward CSAT event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forward visitor button": {
+      "main": [
+        [
+          {
+            "node": "Visitor forwarding result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Visitor forwarding result": {
+      "main": [
+        [
+          {
+            "node": "One incoming message at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forward CSAT event": {
+      "main": [
+        [
+          {
+            "node": "CSAT forwarding result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CSAT forwarding result": {
+      "main": [
+        [
+          {
+            "node": "One incoming message at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ignore status receipt": {
+      "main": [
+        [
+          {
+            "node": "One incoming message at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize forwarding": {
+      "main": [
+        [
+          {
+            "node": "Respond to Meta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond to Meta": {
+      "main": [
+        [
+          {
+            "node": "All destinations accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "All destinations accepted": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Report forwarding failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Meta verification request": {
+      "main": [
+        [
+          {
+            "node": "Calculate expected verify token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate expected verify token": {
+      "main": [
+        [
+          {
+            "node": "Check Meta verification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Meta verification": {
+      "main": [
+        [
+          {
+            "node": "Verification token matches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verification token matches": {
+      "main": [
+        [
+          {
+            "node": "Return Meta challenge",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject verification token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare callback token": {
+      "main": [
+        [
+          {
+            "node": "Get Meta verification token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveExecutionProgress": false,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "executionTimeout": 1200
+  },
+  "pinData": {},
+  "tags": []
+}

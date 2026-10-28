@@ -1,0 +1,110 @@
+# Shared WhatsApp number: separate receiving workflow
+
+Use `03-shared-whatsapp-router.json` when Visitor Management and CSAT share the same WhatsApp number. Import it as a **new, inactive workflow**. Keep the existing CSAT workflow active and unchanged.
+
+```text
+Meta WhatsApp callback
+  -> SRV Visitor 03 - Shared WhatsApp incoming router
+       -> visitor button payload starting rms| -> Visitor Workflow 02
+       -> other incoming messages             -> existing CSAT receiving workflow
+```
+
+This is based on the supplied `1. CSAT v3 - WhatsApp Inbound Message Router (Birthday Reply Isolation)` export. That workflow's public POST path is `csat-whatsapp-inbound`. It expects a Meta envelope and reads the first message in it. The new router splits mixed batches into individual messages, preserves CSAT message IDs, timestamps, reply context and phone metadata, and isolates visitor messages and contacts. Its CSAT forwarding node has no Header Auth because the supplied receiving webhook has no Header Auth; the existing CSAT engine and Meta send credentials stay in their original nodes.
+
+No CSAT code, database, workflow, credential or subscription is changed by generating or importing this file. Switching Meta's callback later adds a shared dependency: routing outages or a wrong destination can delay both apps. Automated checks do not guarantee that live workflows will never fail. Save the current callback and verify token privately so you can restore them.
+
+## 1. Configure the two destinations
+
+Copy these **Production** URLs from n8n, not the test URLs:
+
+| Configuration field | Value to use |
+|---|---|
+| `visitorWebhookUrl` | Visitor Workflow 02 -> `Verified visitor action` -> Production URL |
+| `csatWebhookUrl` | Existing CSAT workflow -> `WhatsApp Provider Webhook` -> Production URL |
+| `phoneNumberId` | The Meta phone-number ID used by both apps; not the displayed phone number or WABA ID |
+
+Enter them in Workflow 03's `Routing configuration` Code node, keeping the quotes. The defaults are placeholders. The destinations must be distinct HTTPS `/webhook/...` URLs. Do not point either destination back to Workflow 03. Keep Workflow 02 and the original CSAT workflow published.
+
+## 2. Select credentials in Workflow 03
+
+| Node | Credential |
+|---|---|
+| `Forward visitor button` | Existing **Reception app secret** Header Auth (`x-reception-secret`, same value as Vercel `N8N_WEBHOOK_SECRET`) |
+| `Forward CSAT event` | **None**; matches the receiving webhook in the supplied CSAT export |
+| `Calculate Meta signature` | New or existing **Crypto** credential containing the correct Meta **App Secret** in **Hmac Secret** |
+| `Calculate expected verify token` | The **same Crypto credential** |
+| `Get Meta verification token` | The **same Crypto credential** |
+| Both Meta webhook triggers | **None**; Meta signatures and the verification token are checked by subsequent nodes |
+
+Create a saved Crypto credential named, for example, **SRV Meta App Signature**. Fill **Hmac Secret** with the existing Meta App Secret. Leave unrelated Crypto fields empty. Select it on all three Crypto nodes. These nodes require **Crypto v2**. If the import shows an unsupported node/version, keep the live callback unchanged and provide your n8n version before proceeding; do not upgrade a working shared instance just to activate this import.
+
+Find the existing App Secret at [Meta for Developers -> My Apps](https://developers.facebook.com/apps/), select the **same Meta app whose WhatsApp callback currently points to CSAT**, then **App settings -> Basic -> App Secret -> Show**. Copy the existing value privately; do not reset it. See [n8n's Meta credential instructions](https://docs.n8n.io/integrations/builtin/credentials/whatsapp/).
+
+These values have different purposes:
+
+- **Meta access token:** existing Meta Header Auth in the sending workflows; authorizes Graph API sends.
+- **Meta App Secret:** saved Crypto Hmac Secret in Workflow 03; verifies Meta's `x-hub-signature-256` against the original raw request bytes.
+- **Reception app secret:** authorizes internal visitor workflow/app calls.
+- **Meta verify token:** generated in the next step; verifies the callback registration challenge. It is not the App Secret or access token.
+
+None of these private credential values belong in the JSON export, GitHub, chat or browser app. No additional Vercel environment variable is required for Workflow 03.
+
+## 3. Obtain the new callback verification token
+
+1. With the Crypto credential selected, run the **Prepare callback token** manual trigger.
+2. Open **Get Meta verification token** -> Output.
+3. Copy the `metaVerifyToken` value privately for the Meta callback's **Verify token** field.
+
+The token is an HMAC of a fixed label using the saved App Secret. The GET verification path derives the same value with the same credential, so no secret needs to be entered in a Code node. Changing the App Secret changes this token too. Do not use the App Secret itself as the Verify token.
+
+## 4. Test and review before the callback switch
+
+Keep the live Meta callback on the original CSAT workflow during setup. Complete these checks with controlled contacts:
+
+1. Confirm the imported Crypto nodes work and the verification-token output is present.
+2. Confirm Workflow 01 sends a host approval message and Workflow 02 accepts the correct signed visitor button message through its Production webhook with Reception app secret. Check the resulting app audit and WhatsApp confirmation/rejection link, not just the HTTP response.
+3. Confirm the configured CSAT Production URL is the same URL currently receiving Meta traffic and the original CSAT workflow still handles a controlled feedback/birthday reply.
+4. Test Workflow 03 using signed sample callback events on its n8n Test URL or a separate test environment. An unsigned manual POST must be rejected; a valid signature over one raw body must not validate a changed body. Check routing of visitor buttons, CSAT text, CSAT/birthday buttons, mixed batches and status receipts. The included automated tests use fictional data and simulated native Crypto output; they do not exercise your installed n8n, saved credentials or live callbacks.
+5. Record the current Meta callback URL, verify token and subscription state privately. Keep the existing CSAT workflow published as both the new router's destination and the rollback destination.
+
+Only after these checks and explicit approval should the live callback be switched. Publishing Workflow 03 alone does not change Meta or route its traffic.
+
+## 5. Approved callback switch
+
+1. Publish Workflow 03 after its nodes and credentials have been validated.
+2. Copy **Meta incoming messages -> Production URL**. Its path is `srv-shared-whatsapp-inbound`. The GET verification trigger uses the **same path**.
+3. In the existing Meta app's **WhatsApp callback configuration**, save the current values privately, then set **Callback URL** to that Production URL and **Verify token** to the generated `metaVerifyToken`.
+4. Choose **Verify and save**. Preserve the existing WhatsApp `messages` subscription, WABA/phone assignments and all CSAT credentials; do not create a second WhatsApp Trigger that registers a competing callback.
+5. Immediately test one normal CSAT feedback reply, one birthday reply if used, and visitor Approve/Reject with controlled contacts. Inspect all three executions and final application records.
+
+`N8N_DISPATCH_URL` in Vercel remains Workflow 01's Dispatch webhook URL. Workflow 03's callback URL belongs in Meta, not in that variable.
+
+## How replies are distinguished
+
+The router checks **button payloads**, not the visible button label or the sender's phone number:
+
+| Incoming message | Destination |
+|---|---|
+| Quick Reply payload `rms\|approve\|...` or `rms\|reject\|...` | Visitor Workflow 02 |
+| Any malformed button payload in the reserved `rms\|` namespace | Visitor Workflow 02 for validation; never CSAT |
+| Manually typed `Approve`, `Reject`, `rms\|...`, numbers or free text | Existing CSAT processing |
+| Other CSAT/birthday button payloads | Existing CSAT processing |
+| Delivery/read receipts without messages | Acknowledged without forwarding |
+| Events for a different configured phone-number ID | Acknowledged without forwarding |
+
+The visitor app then verifies its own action signature, the intended host's phone number, role, expiry and final state. A rejection reason is submitted through its signed reason-page link, not interpreted from a free-text WhatsApp conversation. This does not add general-purpose free-text visitor chat.
+
+## Failures and rollback
+
+- Forwarding errors do not stop the router from attempting the other messages in the same batch. It responds with HTTP **503** if any destination failed, and records an n8n execution error, so Meta can retry rather than being given a false success.
+- A retry can contain messages already forwarded successfully. Original provider message IDs are preserved for downstream duplicate handling. Confirm that your deployed CSAT engine and visitor actions handle repeated callbacks before switching. The router does not promise exactly-once delivery or automatically resend provider messages.
+- Workflow 02 acknowledges its webhook before finishing its work. A successful forwarding response confirms handoff, not a saved visitor decision or a delivered WhatsApp reply. Monitor Workflow 02 and the app audit for downstream failures. The same host approval cannot override a finalized visit.
+- Keep the original CSAT receiving URL reachable and published; it remains public because the user requested leaving that workflow unchanged. Meta signature validation is added at the new callback and does not retroactively secure direct calls to the old URL.
+- Error execution records can contain personal data and HTTP authentication headers. Restrict n8n access, set execution pruning/retention, and avoid publishing execution exports.
+- To roll back, restore Meta's **previous Callback URL and Verify token** and verify/save. CSAT then receives callbacks directly again. Leave its original workflow active throughout. Visitor WhatsApp button routing will pause after rollback; the email approval links and visitor records remain available. Investigate failures before replaying callbacks.
+
+## References
+
+- [n8n Crypto node](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.crypto/)
+- [n8n Crypto credentials](https://docs.n8n.io/integrations/builtin/credentials/crypto/)
+- [Meta webhook verification and signatures](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/)

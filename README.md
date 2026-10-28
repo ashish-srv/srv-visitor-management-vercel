@@ -69,6 +69,7 @@ The visitor list loads photos lazily and shows initials when no image is present
 
 ## Operational behaviour
 
+- When sharing CSAT's WhatsApp number, configure [the separate shared receiving workflow](n8n/SHARED-WHATSAPP-SETUP.md). It routes signed visitor button payloads to Workflow 02 and other messages to the original CSAT webhook. CSAT code and workflows remain unchanged. A live Meta callback switch is a separate step after testing and review, and adds a shared routing dependency; keep the previous callback and verify token for rollback.
 - Submission saves the visit and notification jobs before contacting n8n. The dispatch webhook acknowledges immediately. An hourly recovery trigger handles missed dispatches; it does not delay the initial send. If n8n is down, the visit remains recorded and pending sends remain queued. n8n must be hosted separately and stay online.
 - Free hosting and database quotas still apply. Neon can sleep when idle and wake for queries. Keep the dashboard refresh manual to avoid keeping free database compute active unnecessarily. These are not uptime guarantees. Vercel Hobby's personal/non-commercial eligibility restriction remains applicable.
 - Email/WhatsApp `sent` means provider acceptance, not read/delivered confirmation. Delivery/read receipts are not implemented. A provider timeout or unconfirmed result is `unknown`; check provider records before any resend. Only definite failures have the app's guarded retry action (maximum three attempts).

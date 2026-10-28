@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { verificationLabel, verifyMetaEvent, checkVerificationRequest, routeMetaMessages, routingResult, summarizeRouting } from './lib/shared-whatsapp-router.mjs';
 
 // These exports intentionally contain no credential values or credential IDs.
 // Select the account's existing credentials in the n8n editor after import.
@@ -77,5 +78,60 @@ return {json:{message,ignore:false}};`,490,100),
 const incoming={name:'SRV Visitor 02 - WhatsApp approval and rejection link',active:false,nodes:incomingNodes,connections:{
  'Verified visitor action':{main:[[connection('Configuration')]]},Configuration:{main:[[connection('Extract visitor button')]]},'Extract visitor button':{main:[[connection('Is visitor action')]]},'Is visitor action':{main:[[connection('Record visitor response')],[]]},'Record visitor response':{main:[[connection('Read response')]]},'Read response':{main:[[connection('Has confirmation or reason link')]]},'Has confirmation or reason link':{main:[[connection('Send in-session response')],[]]}
 },settings:{executionOrder:'v1',timezone:'Asia/Kolkata',saveDataSuccessExecution:'none',saveDataErrorExecution:'all'},pinData:{},tags:[]};
-for(const [file,workflow] of [['01-delivery.json',worker],['02-whatsapp-actions.json',incoming]])writeFileSync(new URL(file,root),JSON.stringify(workflow,null,2)+'\n');
-console.log('Generated two inactive n8n workflows without embedded credentials.');
+const allCode=(name,jsCode,x,y)=>node(name,'n8n-nodes-base.code',{mode:'runOnceForAllItems',jsCode},[x,y],2);
+const crypto=(name,binary,x,y)=>node(name,'n8n-nodes-base.crypto',{
+ action:'hmac',binaryData:binary,...(binary?{binaryPropertyName:'data'}:{value:verificationLabel}),type:'SHA256',
+ dataPropertyName:binary?'calculatedSignature':'metaVerifyToken',encoding:'hex'
+},[x,y],2,{notesInFlow:true,notes:'Select the same saved Crypto credential on all three Crypto nodes. Hmac Secret must be the Meta App Secret for the app sending callbacks, not its access token or Reception app secret.'});
+const respond=(name,respondWith,responseBody,responseCode,x,y)=>node(name,'n8n-nodes-base.respondToWebhook',{respondWith,responseBody,options:{responseCode,...(respondWith==='text'?{responseHeaders:{entries:[{name:'Content-Type',value:'text/plain; charset=utf-8'}]}}:{})}},[x,y],1.4);
+const forwardOptions={timeout:20000,redirect:{redirect:{followRedirects:false}},response:{response:{fullResponse:true,neverError:true,responseFormat:'text'}}};
+const forward=(name,credential,x,y)=>node(name,'n8n-nodes-base.httpRequest',{
+ method:'POST',url:'={{ $json.targetUrl }}',...credential,sendBody:true,specifyBody:'json',jsonBody:'={{ $json.body }}',options:forwardOptions
+},[x,y],4.2,{onError:'continueRegularOutput',retryOnFail:false});
+const gatewayNodes=[
+ node('Meta incoming messages','n8n-nodes-base.webhook',{httpMethod:'POST',path:'srv-shared-whatsapp-inbound',authentication:'none',responseMode:'responseNode',options:{rawBody:true}},[0,0],2.1),
+ crypto('Calculate Meta signature',true,240,0),
+ allCode('Read verified Meta event',`return [{json:await (${verifyMetaEvent.toString()})($input.first(),()=>this.helpers.getBinaryDataBuffer(0,'data'))}];`,480,0),
+ iff('Meta signature is valid','={{ $json.verified === true }}',720,0),
+ respond('Reject unverified event','json','={{ {ok:false} }}','={{ $json.statusCode || 401 }}',960,220),
+ code('Routing configuration',"return {json:{...$json,config:{phoneNumberId:'YOUR_PHONE_NUMBER_ID',visitorWebhookUrl:'https://YOUR-N8N-HOST/webhook/srv-visitor-whatsapp-action',csatWebhookUrl:'https://YOUR-N8N-HOST/webhook/csat-whatsapp-inbound'}}};",960,-100),
+ allCode('Split verified messages',`return (${routeMetaMessages.toString()})($input.first().json,$input.first().json.config).map(json=>({json,pairedItem:{item:0}}));`,1200,-100),
+ node('One incoming message at a time','n8n-nodes-base.splitInBatches',{batchSize:1,options:{}},[1440,-100],3),
+ iff('Has a message to forward',"={{ $json.route !== 'ignore' }}",1660,100),
+ iff('Is visitor button',"={{ $json.route === 'visitor' }}",1900,0),
+ forward('Forward visitor button',auth,2140,-80),
+ code('Visitor forwarding result',`return {json:(${routingResult.toString()})('visitor',$json)};`,2380,-80),
+ forward('Forward CSAT event',{authentication:'none'},2140,140),
+ code('CSAT forwarding result',`return {json:(${routingResult.toString()})('csat',$json)};`,2380,140),
+ code('Ignore status receipt',"return {json:{route:'ignore',ok:true}};",1900,340),
+ allCode('Summarize forwarding',`return [{json:(${summarizeRouting.toString()})($input.all().map(item=>item.json))}];`,1660,-320),
+ respond('Respond to Meta','json','={{ {ok:$json.ok,processed:$json.processed} }}','={{ $json.statusCode }}',1900,-320),
+ iff('All destinations accepted','={{ $json.ok === true }}',2140,-320),
+ node('Report forwarding failure','n8n-nodes-base.stopAndError',{errorType:'errorMessage',errorMessage:'A WhatsApp routing destination did not accept its callback. Meta received HTTP 503 for retry; inspect the destination execution before manual replay.'},[2380,-300],1),
+ node('Meta verification request','n8n-nodes-base.webhook',{httpMethod:'GET',path:'srv-shared-whatsapp-inbound',authentication:'none',responseMode:'responseNode',options:{}},[0,620],2.1),
+ crypto('Calculate expected verify token',false,240,620),
+ code('Check Meta verification',`return {json:(${checkVerificationRequest.toString()})($json.query,$json.metaVerifyToken)};`,480,620),
+ iff('Verification token matches','={{ $json.valid === true }}',720,620),
+ respond('Return Meta challenge','text','={{ $json.challenge }}',200,960,520),
+ respond('Reject verification token','text','Verification failed',403,960,720),
+ node('Prepare callback token','n8n-nodes-base.manualTrigger',{},[0,1000],1),
+ crypto('Get Meta verification token',false,240,1000),
+ node('Setup notes','n8n-nodes-base.stickyNote',{width:560,height:320,content:'## Shared WhatsApp receiving workflow (keep CSAT unchanged)\n1. Import INACTIVE; configure the two Production destination URLs and shared Phone Number ID.\n2. Forward visitor button: select Reception app secret. Forward CSAT event: no new credential (matches the supplied CSAT export).\n3. Select a saved Crypto credential with the Meta App Secret on all three Crypto nodes. Requires Crypto v2.\n4. Run Prepare callback token manually; copy metaVerifyToken from Get Meta verification token.\n5. Test both destinations and rollback before switching Meta callback. Use the POST Production URL as callback; GET has the same path. Do not alter the original CSAT webhook or activate a duplicate CSAT router.\nRead SHARED-WHATSAPP-SETUP.md.'},[600,1000],1)
+];
+const gateway={name:'SRV Visitor 03 - Shared WhatsApp incoming router',active:false,nodes:gatewayNodes,connections:{
+ 'Meta incoming messages':{main:[[connection('Calculate Meta signature')]]},'Calculate Meta signature':{main:[[connection('Read verified Meta event')]]},
+ 'Read verified Meta event':{main:[[connection('Meta signature is valid')]]},'Meta signature is valid':{main:[[connection('Routing configuration')],[connection('Reject unverified event')]]},
+ 'Routing configuration':{main:[[connection('Split verified messages')]]},'Split verified messages':{main:[[connection('One incoming message at a time')]]},
+ 'One incoming message at a time':{main:[[connection('Summarize forwarding')],[connection('Has a message to forward')]]},
+ 'Has a message to forward':{main:[[connection('Is visitor button')],[connection('Ignore status receipt')]]},
+ 'Is visitor button':{main:[[connection('Forward visitor button')],[connection('Forward CSAT event')]]},
+ 'Forward visitor button':{main:[[connection('Visitor forwarding result')]]},'Visitor forwarding result':{main:[[connection('One incoming message at a time')]]},
+ 'Forward CSAT event':{main:[[connection('CSAT forwarding result')]]},'CSAT forwarding result':{main:[[connection('One incoming message at a time')]]},
+ 'Ignore status receipt':{main:[[connection('One incoming message at a time')]]},'Summarize forwarding':{main:[[connection('Respond to Meta')]]},
+ 'Respond to Meta':{main:[[connection('All destinations accepted')]]},'All destinations accepted':{main:[[],[connection('Report forwarding failure')]]},
+ 'Meta verification request':{main:[[connection('Calculate expected verify token')]]},'Calculate expected verify token':{main:[[connection('Check Meta verification')]]},
+ 'Check Meta verification':{main:[[connection('Verification token matches')]]},'Verification token matches':{main:[[connection('Return Meta challenge')],[connection('Reject verification token')]]},
+ 'Prepare callback token':{main:[[connection('Get Meta verification token')]]}
+},settings:{executionOrder:'v1',timezone:'Asia/Kolkata',saveExecutionProgress:false,saveDataSuccessExecution:'none',saveDataErrorExecution:'all',executionTimeout:1200},pinData:{},tags:[]};
+for(const [file,workflow] of [['01-delivery.json',worker],['02-whatsapp-actions.json',incoming],['03-shared-whatsapp-router.json',gateway]])writeFileSync(new URL(file,root),JSON.stringify(workflow,null,2)+'\n');
+console.log('Generated three inactive n8n workflows without embedded credentials.');

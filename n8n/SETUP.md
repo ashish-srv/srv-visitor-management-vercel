@@ -1,8 +1,8 @@
 # n8n setup
 
-Import both JSON files **inactive**, then choose credentials and configure them before publishing. They contain no tokens, credential IDs or CSAT project URLs. Their parameters target current standard n8n nodes; check imported node fields in your installed n8n version.
+Import workflows 01 and 02 **inactive**, then choose credentials and configure them before publishing. If sharing CSAT's WhatsApp number, also import the separate workflow 03 as described below. The three exports contain no tokens, credential IDs or CSAT project URLs. Their parameters target standard n8n nodes; check imported node fields in your installed n8n version. Workflow 03 requires Crypto v2.
 
-## Three credential selections
+## Credentials for workflows 01 and 02
 
 1. **Reception app secret**: Header Auth, Name `x-reception-secret`, Value equal to Vercel `N8N_WEBHOOK_SECRET`. Select it on both Webhook trigger nodes and all HTTP nodes calling the app (`Claim saved notifications`, `Check current decision`, `Record delivery result`, `Record visitor response`).
 2. **Meta sender**: reuse your existing Header Auth credential, Name `Authorization`, Value `Bearer YOUR_PRIVATE_META_ACCESS_TOKEN`. Select it on `Send approved WhatsApp template` and `Send in-session response`. This is different from Reception app secret even though both are Header Auth credentials.
@@ -25,19 +25,17 @@ From address, sender display name and Reply-to come from the app's email setting
 
 - Set `appUrl`, `graphVersion` and `phoneNumberId` in its Configuration node.
 - Assign Reception app secret to its webhook and `Record visitor response`; assign Meta sender to `Send in-session response`.
-- **Do not replace the CSAT Meta callback or register a second listener blindly.** If using the same number, extend the existing, verified Meta inbound router with a branch **before CSAT conversation processing**:
-
-```javascript
-const buttonPayload = message.button?.payload || message.interactive?.button_reply?.id || '';
-const isVisitorAction = buttonPayload.startsWith('rms|');
-```
-
-- If true, POST `{ "message": message }` to workflow 02's production webhook, using Reception app secret. Stop that item from entering the CSAT flow. Otherwise continue the existing CSAT path unchanged.
+- If sharing CSAT's WhatsApp number, use the **separate Workflow 03** described in [SHARED-WHATSAPP-SETUP.md](SHARED-WHATSAPP-SETUP.md). It receives Meta callbacks, validates their signatures and forwards visitor button messages to Workflow 02 while forwarding other messages to the original CSAT receiving workflow. The existing CSAT workflow remains unchanged. Importing/publishing the router alone does not change the live Meta callback; test and review before an approved callback switch.
+- Workflow 02 expects POST `{ "message": message }` from the verified router, using Reception app secret. It is not a direct Meta callback and does not implement Meta's GET challenge or raw-envelope signature verification.
 - `message` is the individual verified Meta message object, including `from`, `id`, and its button/interactive payload. Forward the actual number, not a number supplied by a browser. The app verifies the signed action payload and that the sender is the intended approver.
 - Approve records the response and returns a WhatsApp confirmation. Reject returns a signed reason-page link. The reason is entered on that page and the app records the rejection only after submission. Only selected host links can act. Fixed-only recipients receive informational alerts and cannot decide, even if they possess a link issued by an older version. This avoids free-text replies being confused with a CSAT conversation or another visit.
 - The follow-up is a response to a user button action within WhatsApp's service window. Initial approval/outcome/welcome messages use approved templates.
 
-You must review the actual live CSAT router export before merging this branch. These files intentionally do not modify that unrelated live workflow. If using a separate WhatsApp number, connect its verified inbound router to the same workflow-02 contract.
+The supplied CSAT v3 Birthday Reply Isolation export was reviewed to confirm its webhook and message format. Workflow 03 is generated separately and does not alter that file or the CSAT app. If the live CSAT workflow changes its authentication or payload contract, review the forwarding configuration before switching callbacks. If using a separate WhatsApp number, connect its verified inbound router to the same workflow-02 contract.
+
+## Workflow 03: separate shared-number receiver
+
+See [SHARED-WHATSAPP-SETUP.md](SHARED-WHATSAPP-SETUP.md) for the exact node credentials, Meta App Secret location, token generation, destination URLs, controlled tests and callback rollback. The only new credential is a saved Crypto credential with Meta's App Secret. The visitor forward reuses Reception app secret; SMTP and Meta sending credentials stay in workflows 01/02. No additional Vercel variable is required.
 
 ## Template names
 
@@ -49,4 +47,4 @@ Meta usage and n8n hosting have their own costs and limits. Vercel hosting does 
 
 If workflow 01 was previously imported with Gmail OAuth, import the updated `01-delivery.json` inactive and select your existing SMTP credential on `Send email via SMTP`. Preserve the app URL, webhook path and Reception/Meta credential selections. Deactivate the previous delivery workflow before activating the replacement so its webhook and recovery schedule cannot send twice. Workflow 02's WhatsApp logic is unchanged by the SMTP switch.
 
-Pause registration/delivery, apply `db/002-host-only-approvals.sql` and `db/003-host-profiles.sql`, update the app, and re-import/reconfigure these two workflows. Keep the existing production webhook paths and their configured Header Auth credentials. Confirm outcome templates have four body variables and the fixed-recipient arrival template has six body variables with no buttons. Resume only after controlled tests. Do not change the shared CSAT router's production callback URL.
+For older reception database upgrades, pause registration/delivery, apply `db/002-host-only-approvals.sql` and `db/003-host-profiles.sql`, update the app, and re-import/reconfigure workflows 01/02. Keep their production webhook paths and configured Header Auth credentials. Confirm outcome templates have four body variables and the fixed-recipient arrival template has six body variables with no buttons. Resume only after controlled tests. Adding Workflow 03 alone needs no SQL migration, changes to workflows 01/02 or additional Vercel environment variables. Follow its separate test/review steps before switching Meta's callback.
