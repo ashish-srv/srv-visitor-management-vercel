@@ -1,0 +1,174 @@
+import { randomBytes } from 'node:crypto';
+import { defaults, fail, AppError, visitInput, personInput, settingsInput, text, phone, isUuid, sheetText, actionAccess } from './domain.js';
+import { sign, verify, same, adminPasswordMatches, requireOrigin, ipKey, waSignature } from './security.js';
+import { rejectionPrompt } from './messages.js';
+import {parseHostFile,hostWorkbook} from './host-import.js';
+import {uploadHeadshot,removeHeadshot} from './host-photos.js';
+
+const json = (value, status = 200, headers = {}) => new Response(JSON.stringify(value), { status, headers: { 'content-type':'application/json; charset=utf-8', 'cache-control':'no-store', ...headers } });
+const parse = async (request,limit=100000) => {
+  const raw = await request.text();
+  if (Buffer.byteLength(raw) > limit) fail(413,'Request is too large.');
+  try { return raw ? JSON.parse(raw) : {}; } catch { fail(400,'Invalid JSON.'); }
+};
+export async function dispatch(env) {
+  if (!env.N8N_DISPATCH_URL) return;
+  try {
+    const url = new URL(env.N8N_DISPATCH_URL);
+    if (url.protocol !== 'https:') return;
+    await fetch(url,{ method:'POST', headers:{ 'content-type':'application/json','x-reception-secret':env.N8N_WEBHOOK_SECRET }, body:'{}', signal:AbortSignal.timeout(3000), redirect:'error' });
+  } catch { /* Saved jobs remain queued; n8n's recovery worker can drain them. */ }
+}
+function session(request, env, mutation = false) {
+  const cookie = (request.headers.get('cookie') || '').split(';').map(x => x.trim()).find(x => x.startsWith('srv_admin='));
+  const claim = verify(cookie?.slice('srv_admin='.length),env.SESSION_SECRET,'admin');
+  if (mutation) {
+    requireOrigin(request,new URL(env.APP_URL).origin);
+    if (!same(request.headers.get('x-csrf-token'),claim.csrf)) fail(403,'Refresh the management page and try again.');
+  }
+  return claim;
+}
+const cookie = (value, maxAge) => `srv_admin=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
+function requireWorker(request,env) {
+  if (!env.N8N_WEBHOOK_SECRET || env.N8N_WEBHOOK_SECRET.length < 32 || !same(request.headers.get('x-reception-secret'),env.N8N_WEBHOOK_SECRET)) fail(401,'Invalid workflow authorization.');
+}
+async function inbound(message,store,env) {
+  const payload = message.button?.payload || message.interactive?.button_reply?.id || '';
+  if (!payload.startsWith('rms|')) return { ignored:true };
+  const [prefix,action,id,signature,extra] = payload.split('|');
+  if (prefix !== 'rms' || extra || !['approve','reject'].includes(action) || !isUuid(id) || !same(signature,waSignature(id,env.SESSION_SECRET))) fail(403,'Invalid visitor action.');
+  const sender = phone(message.from);
+  const { approval,visit } = await store.whatsappContext(id);
+  if (!approval.phones.includes(sender)) fail(403,'This number cannot decide this visitor request.');
+  const claim = { visitId: visit.id, approverId:id };
+  const access=actionAccess(visit,approval);
+  if(!access.canRespond){const result=await store.decide(claim,action,'','whatsapp',sender);return{...result,followUp:{to:sender.replace(/^\+/,''),text:result.message}};}
+  if (new Date(approval.token_expires_at).getTime() < Date.now()) return { followUp:{ to:sender.replace(/^\+/,''),text:'This visitor approval link has expired. Please contact your host.' } };
+  if (action === 'reject') return { followUp:{ to:sender.replace(/^\+/,''),text:rejectionPrompt(approval,visit,env).message } };
+  const result=await store.decide(claim,'approve','','whatsapp',sender);await dispatch(env);
+  return { ...result, followUp:{to:sender.replace(/^\+/,''),text:`Request ${visit.reference}: ${result.status}${result.isFinal?' (final)':' (awaiting hosts)'}. ${result.message||''}`} };
+}
+
+export function createApi(store, env = process.env) {
+  return async function api(request) {
+    try {
+      const url = new URL(request.url), path = url.pathname.replace(/\/$/,''), method = request.method;
+      if (path === '/api/health') return json({ service:'SRV Visitor Centre', configured:!!(env.DATABASE_URL && env.SESSION_SECRET && env.APP_URL) });
+      if (!env.APP_URL || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) fail(503,'Finish the Vercel environment configuration.');
+      if (path === '/api/public/config' && method === 'GET') {
+        const s = await store.settings(), people = await store.people();
+        return json({ officeName:s.officeName,enabled:s.enabled,whatsappEnabled:s.whatsappEnabled,pocs:people.filter(p => p.active && p.is_poc).map(({id,name,designation,department,photo_url}) => ({id,name,designation,department,photo_url})) });
+      }
+      if (path === '/api/public/visits' && method === 'POST') {
+        requireOrigin(request,new URL(env.APP_URL).origin);
+        await store.rateLimit('submit:' + ipKey(request,env.SESSION_SECRET),20,600);
+        const result = await store.createVisit(visitInput(await parse(request)));
+        await dispatch(env);
+        return json(result,201);
+      }
+      if (path === '/api/login' && method === 'POST') {
+        requireOrigin(request,new URL(env.APP_URL).origin);
+        await store.rateLimit('login:' + ipKey(request,env.SESSION_SECRET),10,900);
+        const body = await parse(request), password = text(body.password,200);
+        if (!adminPasswordMatches(password,env)) fail(401,'Incorrect management password.');
+        const csrf = randomBytes(24).toString('hex');
+        return json({csrf},200,{'set-cookie':cookie(sign({purpose:'admin',exp:Date.now()+4*3600000,csrf},env.SESSION_SECRET),4*3600)});
+      }
+      if (path === '/api/session' && method === 'GET') return json({csrf:session(request,env).csrf});
+      if (path === '/api/logout' && method === 'POST') { session(request,env,true); return json({ok:true},200,{'set-cookie':cookie('',0)}); }
+      if (path === '/api/action/view' && method === 'POST') {
+        const body = await parse(request), claim = verify(body.token,env.SESSION_SECRET,'approval');
+        return json(await store.actionView(claim));
+      }
+      if (path === '/api/action/decide' && method === 'POST') {
+        requireOrigin(request,new URL(env.APP_URL).origin);
+        const body = await parse(request), claim = verify(body.token,env.SESSION_SECRET,'approval');
+        const result = await store.decide(claim,body.decision,body.reason || '','email/link');
+        await dispatch(env); return json(result);
+      }
+      if (path.startsWith('/api/automation/')) {
+        requireWorker(request,env);
+        if (path === '/api/automation/claim' && method === 'POST') return json({jobs:await store.claimJobs()});
+        if (path === '/api/automation/preflight' && method === 'POST') { const b=await parse(request);if(!isUuid(b.id)||!isUuid(b.claimToken))fail(400,'Invalid job identifiers.');return json(await store.preflightJob(b.id,b.claimToken)); }
+        if (path === '/api/automation/result' && method === 'POST') {
+          const b = await parse(request); if (!isUuid(b.id) || !isUuid(b.claimToken)) fail(400,'Invalid job identifiers.');
+          return json(await store.finishJob(b.id,b.claimToken,b.status,b.providerId,b.error));
+        }
+        if (path === '/api/automation/whatsapp' && method === 'POST') return json(await inbound(await parse(request),store,env));
+      }
+      if (path.startsWith('/api/admin/')) {
+        session(request,env,method !== 'GET');
+        if (path === '/api/admin/stats' && method === 'GET') return json(await store.stats());
+        if (path === '/api/admin/settings' && method === 'GET') return json(await store.settings());
+        if (path === '/api/admin/settings' && method === 'PUT') return json(await store.saveSettings(settingsInput(await parse(request))));
+        if (path === '/api/admin/people' && method === 'GET') return json(await store.people());
+        if (path === '/api/admin/people' && method === 'PUT') return json(await store.savePerson(personInput(await parse(request))));
+        if(path==='/api/admin/hosts/template'&&method==='GET')return new Response(await hostWorkbook(),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="SRV_Host_Upload_Template.xlsx"','cache-control':'no-store'}});
+        if(path==='/api/admin/hosts/export'&&method==='GET')return new Response(await hostWorkbook(await store.people()),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="SRV_Hosts_For_Update.xlsx"','cache-control':'no-store'}});
+        if(path==='/api/admin/hosts/import/preview'&&method==='POST'){
+          const preview=await store.previewHostImport(await parseHostFile(await parse(request,3000000)));
+          return json({...preview,token:preview.errors.length?'':sign({purpose:'host_import',hash:preview.hash,baseline:preview.baseline,exp:Date.now()+600000},env.SESSION_SECRET)});
+        }
+        if(path==='/api/admin/hosts/import'&&method==='POST'){
+          const body=await parse(request,3000000),preview=verify(body.token,env.SESSION_SECRET,'host_import');
+          return json(await store.importHosts(body.rows,preview));
+        }
+        if(path==='/api/admin/people/photo'&&['POST','DELETE'].includes(method)){
+          const body=await parse(request,800000);if(!isUuid(body.personId))fail(400,'Invalid person ID.');
+          const previous=(await store.people()).find(p=>p.id===body.personId);if(!previous)fail(404,'Save the person before uploading a photo.');
+          let uploaded='',person;
+          try{
+            if(method==='POST')uploaded=await uploadHeadshot(body.photoData,env);
+            person=await store.savePhoto(body.personId,uploaded);
+          }catch(error){if(uploaded)await removeHeadshot(uploaded,env);throw error;}
+          // A cleanup failure must not remove the newly committed profile photo.
+          try{if(previous.photo_url&&previous.photo_url!==uploaded&&!await store.photoInUse(previous.photo_url))await removeHeadshot(previous.photo_url,env);}catch{}
+          return json(person);
+        }
+        if (path === '/api/admin/visits' && method === 'GET') return json(await store.list(Object.fromEntries(url.searchParams),url.searchParams.get('page')));
+        const detail = path.match(/^\/api\/admin\/visits\/([a-f0-9-]+)$/);
+        if (detail && method === 'GET' && isUuid(detail[1])) return json(await store.detail(detail[1]));
+        if (path === '/api/admin/dispatch' && method === 'POST') { await dispatch(env); return json({ queued:true }); }
+        if (path === '/api/admin/retry' && method === 'POST') { const body = await parse(request); if (!isUuid(body.id)) fail(400,'Invalid job.'); const result = await store.retryJob(body.id); await dispatch(env); return json(result); }
+        if (path === '/api/admin/cleanup/preview' && method === 'POST') {
+          const preview = await store.previewCleanup(await parse(request));
+          return json({count:preview.count,token:sign({purpose:'cleanup',...preview,exp:Date.now()+600000},env.SESSION_SECRET)});
+        }
+        if (path === '/api/admin/cleanup' && method === 'POST') {
+          const body = await parse(request);
+          await store.rateLimit('cleanup:' + ipKey(request,env.SESSION_SECRET),10,900);
+          if (body.confirmation !== 'DELETE' || !adminPasswordMatches(text(body.password,200),env)) fail(403,'Type DELETE and re-enter the correct management password.');
+          return json(await store.cleanup(verify(body.token,env.SESSION_SECRET,'cleanup')));
+        }
+        if (path === '/api/admin/export' && method === 'GET') {
+          const {rows} = await store.list(Object.fromEntries(url.searchParams),1,true);
+          const columns = ['Reference','Check-in (IST)','Visitor','Email','Phone','Person(s) to meet','Purpose','Status','Decision by','Decision time (IST)','WhatsApp consent','Final decision','Decision source'];
+          const date = value => value ? new Date(value).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',hour12:false}) : '';
+          const records = rows.map(v => [v.reference,date(v.created_at),v.visitor_name,v.email,v.phone,v.requested_names.join('; '),v.purpose,v.status,v.finalized_by,date(v.finalized_at),v.whatsapp_consent?'Yes':'No',v.is_final?'Yes':'No',v.decision_source||'none']);
+          const stamp = new Date().toISOString().slice(0,10);
+          if (url.searchParams.get('format') === 'xlsx') {
+            const ExcelJS = (await import('exceljs')).default;
+            const book = new ExcelJS.Workbook(), sheet = book.addWorksheet('Visitors');
+            sheet.addRow(columns); records.forEach(row => sheet.addRow(row.map(sheetText)));
+            sheet.getRow(1).font = {bold:true,color:{argb:'FFFFFFFF'},name:'Verdana'};
+            sheet.getRow(1).fill = {type:'pattern',pattern:'solid',fgColor:{argb:'FF981922'}};
+            sheet.columns.forEach((c,i) => { c.width = i===6 ? 50 : 25; });
+            sheet.views = [{state:'frozen',ySplit:1}]; sheet.autoFilter = {from:'A1',to:'M1'};
+            const auditSheet = book.addWorksheet('Approvals and audit');
+            auditSheet.addRow(['Reference','Time (IST)','Actor','Action','Channel','Reason / detail']);
+            for (const a of await store.exportAudit(rows.map(v=>v.id))) auditSheet.addRow([a.reference,date(a.at),a.actor,a.action,a.channel,a.detail.reason || JSON.stringify(a.detail)].map(sheetText));
+            auditSheet.columns.forEach(c => {c.width=30;});
+            return new Response(await book.xlsx.writeBuffer(),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':`attachment; filename="SRV_Visitors_${stamp}.xlsx"`,'cache-control':'no-store'}});
+          }
+          const csv = [columns,...records].map(row => row.map(v => '"'+sheetText(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');
+          return new Response('\uFEFF'+csv,{headers:{'content-type':'text/csv; charset=utf-8','content-disposition':`attachment; filename="SRV_Visitors_${stamp}.csv"`,'cache-control':'no-store'}});
+        }
+      }
+      fail(404,'Not found.');
+    } catch (error) {
+      if (error instanceof AppError || error.status) return json({error:error.message},error.status || 400);
+      // Never send SQL, environment variables, tokens, or provider response bodies to the browser.
+      return json({error:'The request could not be completed. Check database setup and try again.'},500);
+    }
+  };
+}

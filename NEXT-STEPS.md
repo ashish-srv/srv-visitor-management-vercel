@@ -1,0 +1,21 @@
+# Start here
+
+1. Create a new **private GitHub repository**.
+2. Upload all files and folders from this package directly into that repository. `package.json` must be at the repository root. Include the dotfiles and `.github` folder.
+3. Connect that repository in Vercel; choose **Vite**, output `dist`, Node **24.x**. You do not need to run an app on your computer.
+4. Create the separate Neon database and run `db/001-schema.sql` in its SQL Editor. If the earlier package is already installed, apply `db/002-host-only-approvals.sql` and `db/003-host-profiles.sql` before using this update.
+5. Add the private Vercel variables listed in `README.md`, including `ADMIN_PASSWORD`. Redeploy after setting variables.
+6. Open `/manage` and sign in using that password. Add POCs, fixed recipients and messaging settings.
+7. Configure the two n8n imports using `n8n/SETUP.md`. Use Gmail OAuth for email, your existing Meta credential for WhatsApp, and a separate Header Auth credential for the reception app.
+8. Get the templates in `n8n/WHATSAPP-TEMPLATES.md` approved. Configure their exact names and language codes.
+9. Test with your own contacts before enabling registration. Generate the new QR from the management screen after the final app URL is ready.
+
+No default/shared password is shipped in this package. You choose `ADMIN_PASSWORD` privately in Vercel. Use a strong password of at least 12 characters; never add it to GitHub or paste it in chat.
+
+The existing Google Form and CSAT app have not been changed. If sharing CSAT's WhatsApp number, its verified inbound router needs the documented visitor-action branch before WhatsApp approvals can work. Review the live router export before making that integration.
+
+Current approval rule: **only the selected host(s) can approve or reject**. Any selected host approval approves; all selected hosts must reject for rejection. Other fixed recipients receive arrival and outcome notifications without buttons. Someone who is both a selected host and fixed recipient gets one combined arrival request. Every response and blocked change is audited.
+
+Use the latest n8n imports. Workflow 01 includes a current-decision check before sending; assign the Reception app secret credential to that node too. Host approval requests use six body variables and two quick-reply buttons; fixed-recipient arrival alerts use six body variables and no buttons. Outcome templates use four body variables.
+
+Bulk host upload and download templates are in Manage. Add designation, optional department and optional photo. Connect a public Vercel Blob store and its private BLOB_READ_WRITE_TOKEN only if you want photo uploads; the form works with initials without Blob.

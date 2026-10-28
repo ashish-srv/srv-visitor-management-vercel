@@ -1,0 +1,59 @@
+-- Run once in the NEW reception database's Neon SQL Editor. Safe to rerun.
+BEGIN;
+CREATE TABLE IF NOT EXISTS settings (
+  id boolean PRIMARY KEY DEFAULT true CHECK (id),
+  value jsonb NOT NULL DEFAULT '{}', updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO settings(id,value) VALUES(true,'{}') ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS people (
+  id uuid PRIMARY KEY, name text NOT NULL, department text NOT NULL DEFAULT '',
+  designation text NOT NULL DEFAULT '', photo_url text NOT NULL DEFAULT '',
+  email text NOT NULL DEFAULT '', phone text NOT NULL DEFAULT '',
+  is_poc boolean NOT NULL DEFAULT true, is_fixed boolean NOT NULL DEFAULT false,
+  active boolean NOT NULL DEFAULT true, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS visits (
+  id uuid PRIMARY KEY, reference text UNIQUE NOT NULL,
+  request_key uuid UNIQUE NOT NULL, request_hash text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  visitor_name text NOT NULL, email text NOT NULL, phone text NOT NULL,
+  purpose text NOT NULL, requested_names text[] NOT NULL,
+  whatsapp_consent boolean NOT NULL DEFAULT false,
+  status text NOT NULL DEFAULT 'pending' CHECK(status IN('pending','approved','rejected')),
+  finalized_at timestamptz, finalized_by text,
+  is_final boolean NOT NULL DEFAULT false,
+  decision_source text NOT NULL DEFAULT 'none' CHECK(decision_source IN('none','fixed','host')),
+  host_responded boolean NOT NULL DEFAULT false,
+  decision_version integer NOT NULL DEFAULT 0,
+  settings_snapshot jsonb NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS approvals (
+  id uuid PRIMARY KEY, visit_id uuid NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+  name text NOT NULL, emails text[] NOT NULL DEFAULT '{}', phones text[] NOT NULL DEFAULT '{}',
+  roles text[] NOT NULL DEFAULT '{}',
+  decision text NOT NULL DEFAULT 'pending' CHECK(decision IN('pending','approve','reject')),
+  reason text NOT NULL DEFAULT '', decided_at timestamptz, channel text,
+  token_expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS approvals_visit_idx ON approvals(visit_id);
+CREATE INDEX IF NOT EXISTS visits_created_idx ON visits(created_at DESC);
+CREATE TABLE IF NOT EXISTS audit (
+  id uuid PRIMARY KEY, visit_id uuid REFERENCES visits(id) ON DELETE CASCADE,
+  at timestamptz NOT NULL DEFAULT now(), actor text NOT NULL,
+  action text NOT NULL, channel text NOT NULL, detail jsonb NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS audit_visit_idx ON audit(visit_id,at);
+CREATE TABLE IF NOT EXISTS jobs (
+  id uuid PRIMARY KEY, visit_id uuid NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+  dedupe_key text UNIQUE NOT NULL, channel text NOT NULL CHECK(channel IN('email','whatsapp')),
+  kind text NOT NULL, recipient text NOT NULL, payload jsonb NOT NULL,
+  status text NOT NULL DEFAULT 'pending' CHECK(status IN('pending','processing','sent','failed','unknown','cancelled')),
+  attempts integer NOT NULL DEFAULT 0, claim_token uuid, claimed_at timestamptz,
+  provider_id text NOT NULL DEFAULT '', error text NOT NULL DEFAULT '',
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS jobs_status_idx ON jobs(status,updated_at);
+CREATE TABLE IF NOT EXISTS rate_limits (
+  bucket text PRIMARY KEY, hits integer NOT NULL, expires_at timestamptz NOT NULL
+);
+COMMIT;

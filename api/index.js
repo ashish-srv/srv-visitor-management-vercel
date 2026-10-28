@@ -1,0 +1,27 @@
+import { database } from '../server/database.js';
+import { makeStore } from '../server/store.js';
+import { createApi } from '../server/api.js';
+
+export default async function handler(req,res) {
+  try {
+    const url = new URL(req.url,'https://' + (req.headers.host || 'localhost'));
+    if (url.searchParams.has('route')) url.pathname = '/api/' + url.searchParams.get('route');
+    const headers = new Headers();
+    for (const [key,value] of Object.entries(req.headers)) if (value !== undefined) headers.set(key,Array.isArray(value)?value.join(','):value);
+    const chunks = []; let length=0;
+    const bodyLimit=url.pathname.startsWith('/api/admin/hosts/import')?3000000:url.pathname==='/api/admin/people/photo'?800000:100000;
+    if (!['GET','HEAD'].includes(req.method)) {
+      if(req.body !== undefined) chunks.push(Buffer.isBuffer(req.body)?req.body:Buffer.from(typeof req.body==='string'?req.body:JSON.stringify(req.body)));
+      else for await (const chunk of req) { length += Buffer.byteLength(chunk); if (length>bodyLimit) {res.statusCode=413;res.end('Request too large');return;} chunks.push(Buffer.from(chunk)); }
+      if(Buffer.concat(chunks).length>bodyLimit){res.statusCode=413;res.end('Request too large');return;}
+    }
+    const request = new Request(url,{method:req.method,headers,...(!['GET','HEAD'].includes(req.method)?{body:Buffer.concat(chunks)}:{})});
+    const response = await createApi(makeStore(database(),process.env))(request);
+    res.statusCode=response.status;
+    response.headers.forEach((value,key)=>res.setHeader(key,value));
+    res.end(Buffer.from(await response.arrayBuffer()));
+  } catch (error) {
+    res.statusCode=error.status || 500; res.setHeader('content-type','application/json'); res.setHeader('cache-control','no-store');
+    res.end(JSON.stringify({error:error.status===503?error.message:'Application setup is incomplete.'}));
+  }
+}

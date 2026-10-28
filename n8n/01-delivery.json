@@ -1,0 +1,760 @@
+{
+  "name": "SRV Visitor 01 - Email and WhatsApp delivery",
+  "active": false,
+  "nodes": [
+    {
+      "id": "dispatch-webhook",
+      "name": "Dispatch webhook",
+      "type": "n8n-nodes-base.webhook",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "srv-visitor-dispatch",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "position": [
+        0,
+        0
+      ],
+      "typeVersion": 2.1
+    },
+    {
+      "id": "hourly-recovery-only",
+      "name": "Hourly recovery only",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 * * * *"
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        200
+      ],
+      "typeVersion": 1.2
+    },
+    {
+      "id": "configuration",
+      "name": "Configuration",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {json:{appUrl:'https://YOUR-PROJECT.vercel.app'}};"
+      },
+      "position": [
+        240,
+        100
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "claim-saved-notifications",
+      "name": "Claim saved notifications",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "url": "={{ $('Configuration').first().json.appUrl + '/api/automation/claim' }}",
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {} }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        490,
+        100
+      ],
+      "typeVersion": 4.2
+    },
+    {
+      "id": "split-jobs",
+      "name": "Split jobs",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const r=$input.first().json; if(r.statusCode && r.statusCode!==200) throw new Error('Job claim failed. Check app URL and Reception app secret.'); const jobs=(r.body||r).jobs; if(!Array.isArray(jobs)) throw new Error('Invalid claim response'); return jobs.map((job,index)=>({json:{...job,__newBatch:true},pairedItem:{item:0}}));"
+      },
+      "position": [
+        720,
+        100
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "one-job-at-a-time",
+      "name": "One job at a time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "parameters": {
+        "batchSize": 1,
+        "options": {
+          "reset": "={{ $json.__newBatch === true }}"
+        }
+      },
+      "position": [
+        950,
+        100
+      ],
+      "typeVersion": 3
+    },
+    {
+      "id": "remember-claimed-job",
+      "name": "Remember claimed job",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {json:{...$json,__newBatch:false}};"
+      },
+      "position": [
+        1120,
+        620
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "check-current-decision",
+      "name": "Check current decision",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "url": "={{ $('Configuration').first().json.appUrl + '/api/automation/preflight' }}",
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {id:$json.id,claimToken:$json.claim_token} }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        1340,
+        620
+      ],
+      "typeVersion": 4.2
+    },
+    {
+      "id": "attach-checked-job",
+      "name": "Attach checked job",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const r=$json;if(r.statusCode!==200)throw new Error('Notification preflight failed');return {json:{...$('Remember claimed job').item.json,send:(r.body||r).send===true,__newBatch:false}};"
+      },
+      "position": [
+        1560,
+        620
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "notification-is-current",
+      "name": "Notification is current",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "Notification is current",
+              "leftValue": "={{ $json.send === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1780,
+        620
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "id": "email-or-whatsapp",
+      "name": "Email or WhatsApp",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "Email or WhatsApp",
+              "leftValue": "={{ $json.channel === 'email' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1170,
+        230
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "id": "prepare-email",
+      "name": "Prepare email",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const j=$json,p=j.payload;\nconst clean=s=>String(s||'').replace(/[\\r\\n]/g,' ').trim();\nconst encoded=s=>'=?UTF-8?B?'+Buffer.from(clean(s)).toString('base64')+'?=';\nconst mime=[\n 'From: '+encoded(p.from.name)+' <'+clean(p.from.email)+'>',\n 'To: '+clean(p.to), 'Reply-To: '+clean(p.replyTo),\n 'Subject: '+encoded(p.subject), 'MIME-Version: 1.0',\n 'Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: base64', '',\n Buffer.from(p.html).toString('base64').match(/.{1,76}/g).join('\\r\\n')\n].join('\\r\\n');\nreturn {json:{...j,emailRaw:Buffer.from(mime).toString('base64').replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'')}};"
+      },
+      "position": [
+        1400,
+        0
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "read-authorized-gmail-senders",
+      "name": "Read authorized Gmail senders",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs",
+        "method": "GET",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        1620,
+        0
+      ],
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "check-sender-permission",
+      "name": "Check sender permission",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const j=$('Prepare email').item.json,r=$json,b=r.body||r;\nconst wanted=j.payload.from.email.toLowerCase();\nconst authorized=Number(r.statusCode||200)===200 && Array.isArray(b.sendAs) && b.sendAs.some(a=>a.sendAsEmail.toLowerCase()===wanted && (a.isPrimary || a.verificationStatus==='accepted'));\nreturn {json:{...j,authorized}};"
+      },
+      "position": [
+        1840,
+        0
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "sender-is-authorized",
+      "name": "Sender is authorized",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "Sender is authorized",
+              "leftValue": "={{ $json.authorized === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        2060,
+        0
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "id": "send-gmail-using-alias",
+      "name": "Send Gmail using alias",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        "method": "POST",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {raw: $json.emailRaw} }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        2300,
+        -100
+      ],
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "email-delivery-result",
+      "name": "Email delivery result",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const j=$('Check sender permission').item.json,r=$json,b=r.body||r,c=Number(r.statusCode||0),ok=c>=200&&c<300&&!!b.id;\nreturn {json:{id:j.id,claimToken:j.claim_token,status:ok?'sent':(c>=400&&c<500?'failed':'unknown'),providerId:ok?b.id:'',error:ok?'':('Gmail did not confirm acceptance (HTTP '+c+'). Check the provider before retrying.')}};"
+      },
+      "position": [
+        2530,
+        -100
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "report-unauthorized-sender",
+      "name": "Report unauthorized sender",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {json:{id:$json.id,claimToken:$json.claim_token,status:'failed',providerId:'',error:'Gmail sender alias is not authorized, or the Gmail credential lacks send-as settings access. No fallback sender was used.'}};"
+      },
+      "position": [
+        2300,
+        100
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "prepare-whatsapp",
+      "name": "Prepare WhatsApp",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {json:{...$json}};"
+      },
+      "position": [
+        1400,
+        420
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "send-approved-whatsapp-template",
+      "name": "Send approved WhatsApp template",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "url": "={{ $json.payload.url }}",
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.payload.body }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        1640,
+        420
+      ],
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "whatsapp-delivery-result",
+      "name": "WhatsApp delivery result",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const j=$('Prepare WhatsApp').item.json,r=$json,b=r.body||r,c=Number(r.statusCode||0),id=b.messages?.[0]?.id,ok=c>=200&&c<300&&!!id;\nreturn {json:{id:j.id,claimToken:j.claim_token,status:ok?'sent':(c>=400&&c<500?'failed':'unknown'),providerId:ok?id:'',error:ok?'':('Meta did not confirm acceptance (HTTP '+c+', code '+(b.error?.code||'unknown')+').')}};"
+      },
+      "position": [
+        1880,
+        420
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "record-delivery-result",
+      "name": "Record delivery result",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "url": "={{ $('Configuration').first().json.appUrl + '/api/automation/result' }}",
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        2780,
+        230
+      ],
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    }
+  ],
+  "connections": {
+    "Dispatch webhook": {
+      "main": [
+        [
+          {
+            "node": "Configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hourly recovery only": {
+      "main": [
+        [
+          {
+            "node": "Configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configuration": {
+      "main": [
+        [
+          {
+            "node": "Claim saved notifications",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim saved notifications": {
+      "main": [
+        [
+          {
+            "node": "Split jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split jobs": {
+      "main": [
+        [
+          {
+            "node": "One job at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One job at a time": {
+      "main": [
+        [
+          {
+            "node": "Claim saved notifications",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Remember claimed job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remember claimed job": {
+      "main": [
+        [
+          {
+            "node": "Check current decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check current decision": {
+      "main": [
+        [
+          {
+            "node": "Attach checked job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach checked job": {
+      "main": [
+        [
+          {
+            "node": "Notification is current",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notification is current": {
+      "main": [
+        [
+          {
+            "node": "Email or WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "One job at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email or WhatsApp": {
+      "main": [
+        [
+          {
+            "node": "Prepare email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare email": {
+      "main": [
+        [
+          {
+            "node": "Read authorized Gmail senders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read authorized Gmail senders": {
+      "main": [
+        [
+          {
+            "node": "Check sender permission",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check sender permission": {
+      "main": [
+        [
+          {
+            "node": "Sender is authorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sender is authorized": {
+      "main": [
+        [
+          {
+            "node": "Send Gmail using alias",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report unauthorized sender",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Gmail using alias": {
+      "main": [
+        [
+          {
+            "node": "Email delivery result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email delivery result": {
+      "main": [
+        [
+          {
+            "node": "Record delivery result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report unauthorized sender": {
+      "main": [
+        [
+          {
+            "node": "Record delivery result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare WhatsApp": {
+      "main": [
+        [
+          {
+            "node": "Send approved WhatsApp template",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send approved WhatsApp template": {
+      "main": [
+        [
+          {
+            "node": "WhatsApp delivery result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WhatsApp delivery result": {
+      "main": [
+        [
+          {
+            "node": "Record delivery result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record delivery result": {
+      "main": [
+        [
+          {
+            "node": "One job at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveExecutionProgress": false,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "executionTimeout": 1200
+  },
+  "pinData": {},
+  "tags": []
+}

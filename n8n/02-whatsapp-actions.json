@@ -1,0 +1,280 @@
+{
+  "name": "SRV Visitor 02 - WhatsApp approval and rejection link",
+  "active": false,
+  "nodes": [
+    {
+      "id": "verified-visitor-action",
+      "name": "Verified visitor action",
+      "type": "n8n-nodes-base.webhook",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "srv-visitor-whatsapp-action",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "position": [
+        0,
+        100
+      ],
+      "typeVersion": 2.1
+    },
+    {
+      "id": "configuration",
+      "name": "Configuration",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {json:{appUrl:'https://YOUR-PROJECT.vercel.app',graphVersion:'v23.0',phoneNumberId:'YOUR_PHONE_NUMBER_ID'}};"
+      },
+      "position": [
+        240,
+        100
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "extract-visitor-button",
+      "name": "Extract visitor button",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const source=$('Verified visitor action').first().json.body;\nconst message=source.message||source;\nconst payload=message.button?.payload||message.interactive?.button_reply?.id||'';\nif(!payload.startsWith('rms|'))return {json:{ignore:true}};\nreturn {json:{message,ignore:false}};"
+      },
+      "position": [
+        490,
+        100
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "is-visitor-action",
+      "name": "Is visitor action",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "Is visitor action",
+              "leftValue": "={{ $json.ignore === false }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        710,
+        100
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "id": "record-visitor-response",
+      "name": "Record visitor response",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "url": "={{ $('Configuration').first().json.appUrl + '/api/automation/whatsapp' }}",
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.message }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        950,
+        0
+      ],
+      "typeVersion": 4.2
+    },
+    {
+      "id": "read-response",
+      "name": "Read response",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const r=$json;if(r.statusCode!==200) return {json:{send:false}}; const b=r.body||r;return {json:{...b,send:!!b.followUp}};"
+      },
+      "position": [
+        1180,
+        0
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "has-confirmation-or-reason-link",
+      "name": "Has confirmation or reason link",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "Has confirmation or reason link",
+              "leftValue": "={{ $json.send === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1410,
+        0
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "id": "send-in-session-response",
+      "name": "Send in-session response",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "url": "={{ 'https://graph.facebook.com/' + $('Configuration').first().json.graphVersion + '/' + $('Configuration').first().json.phoneNumberId + '/messages' }}",
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {messaging_product:'whatsapp',to:$json.followUp.to,type:'text',text:{body:$json.followUp.text,preview_url:false}} }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        1650,
+        0
+      ],
+      "typeVersion": 4.2
+    }
+  ],
+  "connections": {
+    "Verified visitor action": {
+      "main": [
+        [
+          {
+            "node": "Configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configuration": {
+      "main": [
+        [
+          {
+            "node": "Extract visitor button",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract visitor button": {
+      "main": [
+        [
+          {
+            "node": "Is visitor action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is visitor action": {
+      "main": [
+        [
+          {
+            "node": "Record visitor response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Record visitor response": {
+      "main": [
+        [
+          {
+            "node": "Read response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read response": {
+      "main": [
+        [
+          {
+            "node": "Has confirmation or reason link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has confirmation or reason link": {
+      "main": [
+        [
+          {
+            "node": "Send in-session response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all"
+  },
+  "pinData": {},
+  "tags": []
+}
