@@ -85,7 +85,7 @@ The visitor list loads photos lazily and shows initials when no image is present
 - [Vite on Vercel](https://vercel.com/docs/frameworks/frontend/vite)
 - [Vercel Marketplace databases](https://vercel.com/docs/marketplace-storage)
 - [Neon free plan](https://neon.com/pricing)
-- [Gmail sender aliases](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.settings.sendAs)
+- [n8n Send Email using SMTP](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.sendemail/)
 - [n8n webhooks](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.webhook/)
 
 This is source preparation only. No live database, GitHub repository, Vercel project, Meta template or n8n workflow was created or changed by preparing these files.

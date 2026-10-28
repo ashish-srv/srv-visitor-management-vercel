@@ -17,15 +17,36 @@ test('generated workflows are inactive, contain no embedded credentials and have
   for(const [from,c]of Object.entries(w.connections)){assert(names.has(from));for(const branch of c.main)for(const edge of branch)assert(names.has(edge.node));}
  }
 });
-test('Gmail MIME preserves authorized From and Reply-to, supports UTF-8 and prevents header injection',()=>{
+test('SMTP preserves the configured From and Reply-to, supports UTF-8 and prevents header injection',()=>{
  const j={id:'job',claim_token:'claim',payload:{from:{email:'communications@example.com',name:'SRV Media'},to:'visitor@example.com',replyTo:'desk@example.com',subject:'Welcome नमस्ते\r\nBcc: injected@example.com',html:'<p>Hello, नमस्ते</p>'}};
- const r=run('Prepare email',j).json,mime=Buffer.from(r.emailRaw,'base64url').toString();
- assert(mime.includes('<communications@example.com>'));assert(mime.includes('Reply-To: desk@example.com'));assert(!mime.includes('\r\nBcc:'));assert(!r.emailRaw.includes('='));assert(mime.includes(Buffer.from(j.payload.html).toString('base64')));
+ const r=run('Prepare email',j).json;
+ assert.equal(r.emailValid,true);assert.equal(r.smtp.from,'"SRV Media" <communications@example.com>');assert.equal(r.smtp.to,j.payload.to);assert.equal(r.smtp.replyTo,j.payload.replyTo);assert.equal(r.smtp.html,j.payload.html);assert(r.smtp.subject.includes('\u0928\u092e\u0938\u094d\u0924\u0947'));assert(!/[\r\n]/.test(r.smtp.subject));
+ const n=workflow.nodes.find(n=>n.name==='Send email via SMTP');
+ assert.equal(n.type,'n8n-nodes-base.emailSend');assert.equal(n.typeVersion,2.1);assert.equal(n.retryOnFail,false);assert.equal(n.parameters.fromEmail,'={{ $json.smtp.from }}');assert.equal(n.parameters.toEmail,'={{ $json.smtp.to }}');assert.equal(n.parameters.options.replyTo,'={{ $json.smtp.replyTo }}');assert.equal(n.parameters.options.appendAttribution,false);assert.equal(n.parameters.options.allowUnauthorizedCerts,false);
+ assert(!JSON.stringify(workflow).includes('gmailOAuth2'));assert(!JSON.stringify(workflow).includes('gmail.googleapis.com'));
 });
-test('a missing sender alias is blocked and a valid accepted alias is allowed',()=>{
- const job={payload:{from:{email:'communications@example.com'}}},lookup={'Prepare email':job};
- assert.equal(run('Check sender permission',{statusCode:200,body:{sendAs:[{sendAsEmail:'personal@example.com',isPrimary:true}]}},lookup).json.authorized,false);
- assert.equal(run('Check sender permission',{statusCode:200,body:{sendAs:[{sendAsEmail:'communications@example.com',verificationStatus:'accepted'}]}},lookup).json.authorized,true);
+test('invalid email fields are blocked before SMTP with no fallback sender',()=>{
+ const payload={from:{email:'communications@example.com',name:'SRV Media'},to:'visitor@example.com',subject:'Welcome',html:'<p>Hello</p>'};
+ assert.equal(run('Prepare email',{payload}).json.smtp.replyTo,payload.from.email);
+ for(const patch of [{from:{...payload.from,email:''}},{from:{...payload.from,email:'sender@example.com\r\nBcc:other@example.com'}},{to:'one@example.com,two@example.com'},{replyTo:'desk@example.com\nBcc:other@example.com'},{html:{path:'/private-file'}}])assert.equal(run('Prepare email',{payload:{...payload,...patch}}).json.emailValid,false);
+ const invalid=run('Prepare email',{id:'job',claim_token:'claim',payload:{...payload,to:'bad-address'}}).json;
+ assert.equal(invalid.smtp,undefined);
+ const result=run('Report invalid email',invalid).json;assert.equal(result.id,'job');assert.equal(result.claimToken,'claim');assert.equal(result.status,'failed');assert.equal(result.providerId,'');
+ const branches=workflow.connections['Email fields are valid'].main;
+ assert.equal(branches[0][0].node,'Send email via SMTP');assert.equal(branches[1][0].node,'Report invalid email');
+});
+
+test('SMTP records confirmed acceptance, definite rejection and ambiguous sends without exposing provider errors',()=>{
+ const lookup={'Prepare email':{id:'job',claim_token:'claim',smtp:{to:'visitor@example.com'}}};
+ const accepted={accepted:['Visitor@example.com'],rejected:[],pending:[],response:'250 2.0.0 queued',messageId:'<smtp-message-id>'};
+ const result=run('Email delivery result',accepted,lookup).json;assert.equal(result.status,'sent');assert.equal(result.providerId,accepted.messageId);assert.equal(result.error,'');assert.equal(result.claimToken,'claim');
+ assert.equal(run('Email delivery result',{...accepted,accepted:[{address:'visitor@example.com'}]},lookup).json.status,'sent');
+ for(const response of [{accepted:[],rejected:['visitor@example.com'],response:'550 5.1.1 denied'},{error:{responseCode:535,message:'secret-password-value'}}]){
+  const failed=run('Email delivery result',response,lookup).json;assert.equal(failed.status,'failed');assert(!failed.error.includes('secret-password-value'));
+ }
+ for(const response of [{error:'Timeout: secret-password-value'},{...accepted,error:'Connection lost'},{...accepted,pending:['visitor@example.com']},{messageId:'<id>'},{...accepted,accepted:['someone-else@example.com']},{...accepted,response:''}]){
+  const unknown=run('Email delivery result',response,lookup).json;assert.equal(unknown.status,'unknown');assert.equal(unknown.providerId,'');assert(!unknown.error.includes('secret-password-value'));
+ }
 });
 test('provider errors distinguish confirmed failure from ambiguous acceptance and never store token bodies',()=>{
  const j={id:'job',claim_token:'claim'},lookup={'Prepare WhatsApp':j};

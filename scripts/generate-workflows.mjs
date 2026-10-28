@@ -7,7 +7,6 @@ const node=(name,type,parameters,position,typeVersion=1,extra={})=>({id:name.toL
 const code=(name,jsCode,x,y)=>node(name,'n8n-nodes-base.code',{mode:'runOnceForEachItem',jsCode},[x,y],2);
 const connection=(node,index=0)=>({node,type:'main',index});
 const auth={authentication:'genericCredentialType',genericAuthType:'httpHeaderAuth'};
-const gmail={authentication:'predefinedCredentialType',nodeCredentialType:'gmailOAuth2'};
 const responseOptions={timeout:20000,response:{response:{fullResponse:true,neverError:true,responseFormat:'json'}}};
 const request=(name,url,method,x,y,body,credential=auth,extra={})=>node(name,'n8n-nodes-base.httpRequest',{url,method,...credential,...(body?{sendBody:true,specifyBody:'json',jsonBody:body}:{}),options:responseOptions},[x,y],4.2,extra);
 const iff=(name,expression,x,y)=>node(name,'n8n-nodes-base.if',{conditions:{options:{caseSensitive:true,leftValue:'',typeValidation:'strict',version:2},conditions:[{id:name,leftValue:expression,rightValue:true,operator:{type:'boolean',operation:'true',singleValue:true}}],combinator:'and'},options:{}},[x,y],2.2);
@@ -26,26 +25,22 @@ const nodes=[
  iff('Notification is current','={{ $json.send === true }}',1780,620),
  iff('Email or WhatsApp',"={{ $json.channel === 'email' }}",1170,230),
  code('Prepare email',`const j=$json,p=j.payload;
-const clean=s=>String(s||'').replace(/[\\r\\n]/g,' ').trim();
-const encoded=s=>'=?UTF-8?B?'+Buffer.from(clean(s)).toString('base64')+'?=';
-const mime=[
- 'From: '+encoded(p.from.name)+' <'+clean(p.from.email)+'>',
- 'To: '+clean(p.to), 'Reply-To: '+clean(p.replyTo),
- 'Subject: '+encoded(p.subject), 'MIME-Version: 1.0',
- 'Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: base64', '',
- Buffer.from(p.html).toString('base64').match(/.{1,76}/g).join('\\r\\n')
-].join('\\r\\n');
-return {json:{...j,emailRaw:Buffer.from(mime).toString('base64').replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'')}};`,1400,0),
- request('Read authorized Gmail senders','https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs','GET',1620,0,null,gmail,{onError:'continueRegularOutput'}),
- code('Check sender permission',`const j=$('Prepare email').item.json,r=$json,b=r.body||r;
-const wanted=j.payload.from.email.toLowerCase();
-const authorized=Number(r.statusCode||200)===200 && Array.isArray(b.sendAs) && b.sendAs.some(a=>a.sendAsEmail.toLowerCase()===wanted && (a.isPrimary || a.verificationStatus==='accepted'));
-return {json:{...j,authorized}};`,1840,0),
- iff('Sender is authorized','={{ $json.authorized === true }}',2060,0),
- request('Send Gmail using alias','https://gmail.googleapis.com/gmail/v1/users/me/messages/send','POST',2300,-100,"={{ {raw: $json.emailRaw} }}",gmail,{onError:'continueRegularOutput'}),
- code('Email delivery result',`const j=$('Check sender permission').item.json,r=$json,b=r.body||r,c=Number(r.statusCode||0),ok=c>=200&&c<300&&!!b.id;
-return {json:{id:j.id,claimToken:j.claim_token,status:ok?'sent':(c>=400&&c<500?'failed':'unknown'),providerId:ok?b.id:'',error:ok?'':('Gmail did not confirm acceptance (HTTP '+c+'). Check the provider before retrying.')}};`,2530,-100),
- code('Report unauthorized sender',"return {json:{id:$json.id,claimToken:$json.claim_token,status:'failed',providerId:'',error:'Gmail sender alias is not authorized, or the Gmail credential lacks send-as settings access. No fallback sender was used.'}};",2300,100),
+const clean=s=>String(s||'').replace(/[\\u0000-\\u001f\\u007f]/g,' ').trim();
+const address=value=>typeof value==='string' && !/[\\u0000-\\u0020\\u007f<>,;"\\\\]/.test(value) && /^[^@]+@[^@]+\\.[^@]+$/.test(value);
+const valid=p && p.from && address(p.from.email) && address(p.to) && address(p.replyTo||p.from.email) && typeof p.from.name==='string' && typeof p.subject==='string' && typeof p.html==='string';
+if(!valid)return {json:{...j,emailValid:false}};
+const name=clean(p.from.name),sender=name?JSON.stringify(name)+' <'+p.from.email+'>':p.from.email;
+return {json:{...j,emailValid:true,smtp:{from:sender,to:p.to,replyTo:p.replyTo||p.from.email,subject:clean(p.subject),html:p.html}}};`,1400,0),
+ iff('Email fields are valid','={{ $json.emailValid === true }}',1620,0),
+ node('Send email via SMTP','n8n-nodes-base.emailSend',{resource:'email',operation:'send',fromEmail:'={{ $json.smtp.from }}',toEmail:'={{ $json.smtp.to }}',subject:'={{ $json.smtp.subject }}',emailFormat:'html',html:'={{ $json.smtp.html }}',options:{appendAttribution:false,replyTo:'={{ $json.smtp.replyTo }}',allowUnauthorizedCerts:false}},[1880,-100],2.1,{onError:'continueRegularOutput',retryOnFail:false,notesInFlow:true,notes:'Select your existing SMTP credential. The SMTP server must permit the configured sender alias. Keep TLS certificate validation enabled; no fallback sender is used by this workflow.'}),
+ code('Email delivery result',`const j=$('Prepare email').item.json,r=$json;
+const normalize=value=>String(typeof value==='object'?value?.address||'':value||'').trim().toLowerCase();
+const recipient=j.smtp.to.toLowerCase(),accepted=Array.isArray(r.accepted)&&r.accepted.some(a=>normalize(a)===recipient),rejected=Array.isArray(r.rejected)&&r.rejected.some(a=>normalize(a)===recipient),pending=Array.isArray(r.pending)&&r.pending.some(a=>normalize(a)===recipient);
+const response=typeof r.response==='string'?r.response:'',code=Number(/^([245]\\d\\d)(?:[ -]|$)/.exec(response)?.[1]||r.error?.responseCode||r.responseCode||0);
+const ok=!r.error&&accepted&&!rejected&&!pending&&code>=200&&code<300&&typeof r.messageId==='string'&&!!r.messageId;
+const definiteFailure=!ok && !accepted && !pending && (rejected||(code>=400&&code<600));
+return {json:{id:j.id,claimToken:j.claim_token,status:ok?'sent':(definiteFailure?'failed':'unknown'),providerId:ok?r.messageId.slice(0,200):'',error:ok?'':(definiteFailure?'SMTP explicitly rejected the message. Verify the sender alias, recipient and saved SMTP credential before a guarded retry.':'SMTP did not confirm final acceptance. Check the n8n execution and mail server records before any resend.')}};`,2180,-100),
+ code('Report invalid email',"return {json:{id:$json.id,claimToken:$json.claim_token,status:'failed',providerId:'',error:'The email sender, recipient, Reply-to or content is invalid. No SMTP send was attempted and no fallback sender was used.'}};",1880,100),
  code('Prepare WhatsApp','return {json:{...$json}};',1400,420),
  request('Send approved WhatsApp template','={{ $json.payload.url }}','POST',1640,420,'={{ $json.payload.body }}',auth,{onError:'continueRegularOutput'}),
  code('WhatsApp delivery result',`const j=$('Prepare WhatsApp').item.json,r=$json,b=r.body||r,c=Number(r.statusCode||0),id=b.messages?.[0]?.id,ok=c>=200&&c<300&&!!id;
@@ -58,9 +53,8 @@ const connections={
  'One job at a time':{main:[[connection('Claim saved notifications')],[connection('Remember claimed job')]]},
  'Remember claimed job':{main:[[connection('Check current decision')]]},'Check current decision':{main:[[connection('Attach checked job')]]},'Attach checked job':{main:[[connection('Notification is current')]]},'Notification is current':{main:[[connection('Email or WhatsApp')],[connection('One job at a time')]]},
  'Email or WhatsApp':{main:[[connection('Prepare email')],[connection('Prepare WhatsApp')]]},
- 'Prepare email':{main:[[connection('Read authorized Gmail senders')]]},'Read authorized Gmail senders':{main:[[connection('Check sender permission')]]},'Check sender permission':{main:[[connection('Sender is authorized')]]},
- 'Sender is authorized':{main:[[connection('Send Gmail using alias')],[connection('Report unauthorized sender')]]},
- 'Send Gmail using alias':{main:[[connection('Email delivery result')]]},'Email delivery result':{main:[[connection('Record delivery result')]]},'Report unauthorized sender':{main:[[connection('Record delivery result')]]},
+ 'Prepare email':{main:[[connection('Email fields are valid')]]},'Email fields are valid':{main:[[connection('Send email via SMTP')],[connection('Report invalid email')]]},
+ 'Send email via SMTP':{main:[[connection('Email delivery result')]]},'Email delivery result':{main:[[connection('Record delivery result')]]},'Report invalid email':{main:[[connection('Record delivery result')]]},
  'Prepare WhatsApp':{main:[[connection('Send approved WhatsApp template')]]},'Send approved WhatsApp template':{main:[[connection('WhatsApp delivery result')]]},'WhatsApp delivery result':{main:[[connection('Record delivery result')]]},
  'Record delivery result':{main:[[connection('One job at a time')]]}
 };

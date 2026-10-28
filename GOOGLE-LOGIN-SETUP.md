@@ -26,7 +26,7 @@ For the existing reception database, run all of `db/004-google-users.sql` in its
    | `GOOGLE_ALLOWED_DOMAINS` | `srvmedia.com`, or your actual verified Workspace domains separated by commas |
    | `APP_URL` | `https://srv-visitor-management-vercel.vercel.app` |
 
-The existing `SESSION_SECRET` must remain stable. Never add a `VITE_` prefix to credentials. Request scopes are limited to identity: openid, email and profile. This is independent of n8n's Gmail authorization and Meta credentials.
+The existing `SESSION_SECRET` must remain stable. Never add a `VITE_` prefix to credentials. Request scopes are limited to identity: openid, email and profile. This is independent of n8n's saved SMTP and Meta credentials.
 
 ## Add the first Super Admin
 

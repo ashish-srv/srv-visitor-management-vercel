@@ -243,7 +243,7 @@
       "type": "n8n-nodes-base.code",
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "const j=$json,p=j.payload;\nconst clean=s=>String(s||'').replace(/[\\r\\n]/g,' ').trim();\nconst encoded=s=>'=?UTF-8?B?'+Buffer.from(clean(s)).toString('base64')+'?=';\nconst mime=[\n 'From: '+encoded(p.from.name)+' <'+clean(p.from.email)+'>',\n 'To: '+clean(p.to), 'Reply-To: '+clean(p.replyTo),\n 'Subject: '+encoded(p.subject), 'MIME-Version: 1.0',\n 'Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: base64', '',\n Buffer.from(p.html).toString('base64').match(/.{1,76}/g).join('\\r\\n')\n].join('\\r\\n');\nreturn {json:{...j,emailRaw:Buffer.from(mime).toString('base64').replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'')}};"
+        "jsCode": "const j=$json,p=j.payload;\nconst clean=s=>String(s||'').replace(/[\\u0000-\\u001f\\u007f]/g,' ').trim();\nconst address=value=>typeof value==='string' && !/[\\u0000-\\u0020\\u007f<>,;\"\\\\]/.test(value) && /^[^@]+@[^@]+\\.[^@]+$/.test(value);\nconst valid=p && p.from && address(p.from.email) && address(p.to) && address(p.replyTo||p.from.email) && typeof p.from.name==='string' && typeof p.subject==='string' && typeof p.html==='string';\nif(!valid)return {json:{...j,emailValid:false}};\nconst name=clean(p.from.name),sender=name?JSON.stringify(name)+' <'+p.from.email+'>':p.from.email;\nreturn {json:{...j,emailValid:true,smtp:{from:sender,to:p.to,replyTo:p.replyTo||p.from.email,subject:clean(p.subject),html:p.html}}};"
       },
       "position": [
         1400,
@@ -252,49 +252,8 @@
       "typeVersion": 2
     },
     {
-      "id": "read-authorized-gmail-senders",
-      "name": "Read authorized Gmail senders",
-      "type": "n8n-nodes-base.httpRequest",
-      "parameters": {
-        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs",
-        "method": "GET",
-        "authentication": "predefinedCredentialType",
-        "nodeCredentialType": "gmailOAuth2",
-        "options": {
-          "timeout": 20000,
-          "response": {
-            "response": {
-              "fullResponse": true,
-              "neverError": true,
-              "responseFormat": "json"
-            }
-          }
-        }
-      },
-      "position": [
-        1620,
-        0
-      ],
-      "typeVersion": 4.2,
-      "onError": "continueRegularOutput"
-    },
-    {
-      "id": "check-sender-permission",
-      "name": "Check sender permission",
-      "type": "n8n-nodes-base.code",
-      "parameters": {
-        "mode": "runOnceForEachItem",
-        "jsCode": "const j=$('Prepare email').item.json,r=$json,b=r.body||r;\nconst wanted=j.payload.from.email.toLowerCase();\nconst authorized=Number(r.statusCode||200)===200 && Array.isArray(b.sendAs) && b.sendAs.some(a=>a.sendAsEmail.toLowerCase()===wanted && (a.isPrimary || a.verificationStatus==='accepted'));\nreturn {json:{...j,authorized}};"
-      },
-      "position": [
-        1840,
-        0
-      ],
-      "typeVersion": 2
-    },
-    {
-      "id": "sender-is-authorized",
-      "name": "Sender is authorized",
+      "id": "email-fields-are-valid",
+      "name": "Email fields are valid",
       "type": "n8n-nodes-base.if",
       "parameters": {
         "conditions": {
@@ -306,8 +265,8 @@
           },
           "conditions": [
             {
-              "id": "Sender is authorized",
-              "leftValue": "={{ $json.authorized === true }}",
+              "id": "Email fields are valid",
+              "leftValue": "={{ $json.emailValid === true }}",
               "rightValue": true,
               "operator": {
                 "type": "boolean",
@@ -321,40 +280,38 @@
         "options": {}
       },
       "position": [
-        2060,
+        1620,
         0
       ],
       "typeVersion": 2.2
     },
     {
-      "id": "send-gmail-using-alias",
-      "name": "Send Gmail using alias",
-      "type": "n8n-nodes-base.httpRequest",
+      "id": "send-email-via-smtp",
+      "name": "Send email via SMTP",
+      "type": "n8n-nodes-base.emailSend",
       "parameters": {
-        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
-        "method": "POST",
-        "authentication": "predefinedCredentialType",
-        "nodeCredentialType": "gmailOAuth2",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ {raw: $json.emailRaw} }}",
+        "resource": "email",
+        "operation": "send",
+        "fromEmail": "={{ $json.smtp.from }}",
+        "toEmail": "={{ $json.smtp.to }}",
+        "subject": "={{ $json.smtp.subject }}",
+        "emailFormat": "html",
+        "html": "={{ $json.smtp.html }}",
         "options": {
-          "timeout": 20000,
-          "response": {
-            "response": {
-              "fullResponse": true,
-              "neverError": true,
-              "responseFormat": "json"
-            }
-          }
+          "appendAttribution": false,
+          "replyTo": "={{ $json.smtp.replyTo }}",
+          "allowUnauthorizedCerts": false
         }
       },
       "position": [
-        2300,
+        1880,
         -100
       ],
-      "typeVersion": 4.2,
-      "onError": "continueRegularOutput"
+      "typeVersion": 2.1,
+      "onError": "continueRegularOutput",
+      "retryOnFail": false,
+      "notesInFlow": true,
+      "notes": "Select your existing SMTP credential. The SMTP server must permit the configured sender alias. Keep TLS certificate validation enabled; no fallback sender is used by this workflow."
     },
     {
       "id": "email-delivery-result",
@@ -362,24 +319,24 @@
       "type": "n8n-nodes-base.code",
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "const j=$('Check sender permission').item.json,r=$json,b=r.body||r,c=Number(r.statusCode||0),ok=c>=200&&c<300&&!!b.id;\nreturn {json:{id:j.id,claimToken:j.claim_token,status:ok?'sent':(c>=400&&c<500?'failed':'unknown'),providerId:ok?b.id:'',error:ok?'':('Gmail did not confirm acceptance (HTTP '+c+'). Check the provider before retrying.')}};"
+        "jsCode": "const j=$('Prepare email').item.json,r=$json;\nconst normalize=value=>String(typeof value==='object'?value?.address||'':value||'').trim().toLowerCase();\nconst recipient=j.smtp.to.toLowerCase(),accepted=Array.isArray(r.accepted)&&r.accepted.some(a=>normalize(a)===recipient),rejected=Array.isArray(r.rejected)&&r.rejected.some(a=>normalize(a)===recipient),pending=Array.isArray(r.pending)&&r.pending.some(a=>normalize(a)===recipient);\nconst response=typeof r.response==='string'?r.response:'',code=Number(/^([245]\\d\\d)(?:[ -]|$)/.exec(response)?.[1]||r.error?.responseCode||r.responseCode||0);\nconst ok=!r.error&&accepted&&!rejected&&!pending&&code>=200&&code<300&&typeof r.messageId==='string'&&!!r.messageId;\nconst definiteFailure=!ok && !accepted && !pending && (rejected||(code>=400&&code<600));\nreturn {json:{id:j.id,claimToken:j.claim_token,status:ok?'sent':(definiteFailure?'failed':'unknown'),providerId:ok?r.messageId.slice(0,200):'',error:ok?'':(definiteFailure?'SMTP explicitly rejected the message. Verify the sender alias, recipient and saved SMTP credential before a guarded retry.':'SMTP did not confirm final acceptance. Check the n8n execution and mail server records before any resend.')}};"
       },
       "position": [
-        2530,
+        2180,
         -100
       ],
       "typeVersion": 2
     },
     {
-      "id": "report-unauthorized-sender",
-      "name": "Report unauthorized sender",
+      "id": "report-invalid-email",
+      "name": "Report invalid email",
       "type": "n8n-nodes-base.code",
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "return {json:{id:$json.id,claimToken:$json.claim_token,status:'failed',providerId:'',error:'Gmail sender alias is not authorized, or the Gmail credential lacks send-as settings access. No fallback sender was used.'}};"
+        "jsCode": "return {json:{id:$json.id,claimToken:$json.claim_token,status:'failed',providerId:'',error:'The email sender, recipient, Reply-to or content is invalid. No SMTP send was attempted and no fallback sender was used.'}};"
       },
       "position": [
-        2300,
+        1880,
         100
       ],
       "typeVersion": 2
@@ -622,54 +579,32 @@
       "main": [
         [
           {
-            "node": "Read authorized Gmail senders",
+            "node": "Email fields are valid",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Read authorized Gmail senders": {
+    "Email fields are valid": {
       "main": [
         [
           {
-            "node": "Check sender permission",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Check sender permission": {
-      "main": [
-        [
-          {
-            "node": "Sender is authorized",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Sender is authorized": {
-      "main": [
-        [
-          {
-            "node": "Send Gmail using alias",
+            "node": "Send email via SMTP",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Report unauthorized sender",
+            "node": "Report invalid email",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Send Gmail using alias": {
+    "Send email via SMTP": {
       "main": [
         [
           {
@@ -691,7 +626,7 @@
         ]
       ]
     },
-    "Report unauthorized sender": {
+    "Report invalid email": {
       "main": [
         [
           {
