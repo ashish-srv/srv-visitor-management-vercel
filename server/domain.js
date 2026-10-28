@@ -109,10 +109,18 @@ export function settingsInput(body) {
   return value;
 }
 export function filters(input) {
-  const result = { from: input.from || '', to: input.to || '', status: input.status || '', search: String(input.search || '').slice(0, 100), poc: String(input.poc || '').slice(0, 100) };
+  const list=(value,label,max)=>{
+    if(value==null||value==='')return [];
+    let values=value;
+    if(typeof values==='string'){try{values=JSON.parse(values);}catch{fail(400,`Invalid ${label} filter.`);}}
+    if(!Array.isArray(values)||values.length>max||values.some(v=>typeof v!=='string'||!v.trim()||v.length>250))fail(400,`Invalid ${label} filter.`);
+    return [...new Set(values.map(v=>v.trim()))];
+  };
+  const statuses=list(input.statuses??(input.status?[input.status]:[]),'status',3),hosts=list(input.hosts,'host',20);
+  const result = { from: input.from || '', to: input.to || '', statuses,hosts,search: String(input.search || '').slice(0, 100), poc: String(input.poc || '').slice(0, 100) };
   for (const key of ['from','to']) if (result[key] && (!/^\d{4}-\d{2}-\d{2}$/.test(result[key]) || !Number.isFinite(Date.parse(result[key])) || new Date(result[key]).toISOString().slice(0,10)!==result[key])) fail(400, 'Use valid dates.');
   if (result.from && result.to && result.from > result.to) fail(400, 'Start date must be on or before end date.');
-  if (result.status && !['pending','approved','rejected'].includes(result.status)) fail(400, 'Invalid status filter.');
+  if (statuses.some(value=>!['pending','approved','rejected'].includes(value))) fail(400, 'Invalid status filter.');
   return result;
 }
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));

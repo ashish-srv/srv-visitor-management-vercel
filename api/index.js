@@ -18,7 +18,8 @@ export default async function handler(req,res) {
     const request = new Request(url,{method:req.method,headers,...(!['GET','HEAD'].includes(req.method)?{body:Buffer.concat(chunks)}:{})});
     const response = await createApi(makeStore(database(),process.env))(request);
     res.statusCode=response.status;
-    response.headers.forEach((value,key)=>res.setHeader(key,value));
+    const cookies=response.headers.getSetCookie();if(cookies.length)res.setHeader('set-cookie',cookies);
+    response.headers.forEach((value,key)=>{if(key!=='set-cookie')res.setHeader(key,value);});
     res.end(Buffer.from(await response.arrayBuffer()));
   } catch (error) {
     res.statusCode=error.status || 500; res.setHeader('content-type','application/json'); res.setHeader('cache-control','no-store');

@@ -1,0 +1,61 @@
+# Google Workspace login and permissions
+
+The visitor form remains public. Google sign-in is for the management application only. No CSAT files or Google Cloud settings were modified by this source update.
+
+## One-time database update
+
+For the existing reception database, run all of `db/004-google-users.sql` in its Neon SQL Editor. It adds `app_users` without changing visitor data. New installations can use the latest `db/001-schema.sql`, which includes this table.
+
+## Reuse the CSAT OAuth client
+
+1. Open https://console.cloud.google.com/auth/clients and select the Google Cloud project used by CSAT.
+2. Open the **Web application** OAuth client.
+3. Under **Authorized redirect URIs**, add this exact entry alongside the existing CSAT URI:
+
+   ```text
+   https://srv-visitor-management-vercel.vercel.app/api/auth/google/callback
+   ```
+
+4. Save. Do not replace the existing CSAT callback. The reception server flow does not require a JavaScript-origin entry.
+5. Add the following privately in this visitor project's Vercel **Production** environment:
+
+   | Variable | Value |
+   | --- | --- |
+   | `GOOGLE_CLIENT_ID` | The existing Web OAuth client ID |
+   | `GOOGLE_CLIENT_SECRET` | That client's secret |
+   | `GOOGLE_ALLOWED_DOMAINS` | `srvmedia.com`, or your actual verified Workspace domains separated by commas |
+   | `APP_URL` | `https://srv-visitor-management-vercel.vercel.app` |
+
+The existing `SESSION_SECRET` must remain stable. Never add a `VITE_` prefix to credentials. Request scopes are limited to identity: openid, email and profile. This is independent of n8n's Gmail authorization and Meta credentials.
+
+## Add the first Super Admin
+
+1. Keep `ADMIN_PASSWORD` configured and password login enabled during setup.
+2. Open `/manage` and use **Management password / recovery access**.
+3. Open **Manage → Application Users**. Add your own Google Workspace email with role **Super Admin** and Active enabled.
+4. Redeploy after adding the Google variables. Test **Continue with Google** using that approved account.
+5. Add other Admins and Application Users. Google Workspace membership alone does not grant access: an active approved user record is also required.
+
+## Roles
+
+| Role | Access |
+| --- | --- |
+| Super Admin | All features; manages users, roles and permission checkboxes |
+| Admin | Super Admin selects their allowed actions; defaults to history, reports, hosts, settings and notification retries |
+| Application User | All visitor history, read-only; report downloads only if separately allowed by Super Admin |
+
+Admin checkboxes control viewing history, report downloads, host/fixed-recipient management, registration/messaging/welcome settings, notification retries and deletion. Only Super Admin can manage users and permissions. Application Users cannot receive write permissions. At least one active Google Super Admin is protected against deactivation/demotion. Emails cannot be changed on a linked account; deactivate the old account and add another email instead.
+
+Permissions and active state are read from the database on every authenticated API request. Existing Google sessions therefore lose removed permissions immediately. Sign-in uses PKCE, signed state and nonce verification, Google's signed-token verification, verified email and hosted-domain checks, then a four-hour HttpOnly/Secure application session. Tokens and Google credentials are not stored in the browser bundle or audit history.
+
+## Recovery and deletion passwords
+
+The existing management password is powerful **Super Admin recovery access**. Keep it private to the owner. Once Google Super Admin sign-in is tested, you may set `DISABLE_PASSWORD_LOGIN=true` and redeploy to disable that login route. Do not remove recovery access before a Google Super Admin has successfully signed in.
+
+If delegating history deletion to an Admin, set a **different** `MANAGE_PASSWORD` of at least 12 characters in Vercel Production and redeploy. Deletion requires both the assigned permission and this confirmation password. Do not share `ADMIN_PASSWORD` to delegate deletion: it is the recovery login password. When `MANAGE_PASSWORD` is absent, only Super Admin can use the existing recovery password for deletion confirmation.
+
+## Controlled live checks
+
+Test a permitted Super Admin, an Admin with one permission removed, a read-only Application User, an unlisted account, and a deactivated user. Confirm the read-only account cannot call write APIs directly. Test the approved production hostname; the callback must match exactly. No live OAuth credentials or Google accounts were used by the automated tests.
+
+References: https://developers.google.com/identity/openid-connect/openid-connect and https://vercel.com/docs/environment-variables/managing-environment-variables

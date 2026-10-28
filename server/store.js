@@ -2,6 +2,8 @@ import { randomUUID, createHash } from 'node:crypto';
 import { defaults, fail, requestHash, approverGroups, decisionState, actionAccess, filters, hostLabel } from './domain.js';
 import {prepareHostRows,validatePreparedRows,importBaseline,importDigest} from './host-import.js';
 import { makeJobs } from './messages.js';
+import {setupStatus} from './setup.js';
+import {makeUserStore} from './users.js';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const json = value => JSON.stringify(value);
@@ -12,7 +14,8 @@ function whereFilters(f, offset = 0) {
   const add = (sql, value) => { params.push(value); clauses.push(sql.replace('?', '$' + (params.length + offset))); };
   if (f.from) add("created_at >= (?::date::timestamp AT TIME ZONE 'Asia/Kolkata')", f.from);
   if (f.to) add("created_at < ((?::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata')", f.to);
-  if (f.status) add('status=?', f.status);
+  if (f.statuses.length) add('status=ANY(?::text[])', f.statuses);
+  if (f.hosts.length) add('requested_names && ?::text[]', f.hosts);
   if (f.search) add("concat_ws(' ',visitor_name,email,phone,reference,purpose) ILIKE ?", '%' + f.search.replace(/[\\%_]/g, '\\$&') + '%');
   if (f.poc) add('array_to_string(requested_names,\'; \') ILIKE ?', '%' + f.poc.replace(/[\\%_]/g, '\\$&') + '%');
   return { sql: clauses.length ? clauses.join(' AND ') : 'true', params };
@@ -27,7 +30,7 @@ export function makeStore(db, env) {
   };
   const settings = async () => ({ ...defaults, ...(first(await query('SELECT value FROM settings WHERE id=true'))?.value || {}) });
   async function arrivalsReady(s, people) {
-    if (!env.APP_URL || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32 || !env.N8N_WEBHOOK_SECRET || env.N8N_WEBHOOK_SECRET.length < 32) fail(503, 'Finish the application URL and secret configuration.');
+    const issue=setupStatus(env).registrationIssues[0];if(issue)fail(503,issue.message);
     if (!people.some(p => p.active && p.is_fixed && ((s.emailEnabled && p.email) || (s.whatsappEnabled && p.phone)))) fail(400, 'Add at least one active fixed recipient reachable through an enabled channel.');
   }
   async function cleanupRows(client, f, lock = false) {
@@ -36,6 +39,7 @@ export function makeStore(db, env) {
   }
   return {
     settings,
+    ...makeUserStore(db),
     async whatsappContext(id) {
       const approval = first(await query('SELECT * FROM approvals WHERE id=$1',[id]));
       if (!approval) fail(410,'This request no longer exists.');
@@ -44,11 +48,16 @@ export function makeStore(db, env) {
       return { approval, visit };
     },
     people: async () => (await query('SELECT * FROM people ORDER BY name,department')).rows,
+    async filterOptions(){
+      const rows=(await query('SELECT DISTINCT unnest(requested_names) AS name FROM visits ORDER BY name LIMIT 5000')).rows;
+      const current=(await query('SELECT name,designation FROM people WHERE is_poc=true')).rows;
+      return {hosts:[...new Set([...rows.map(r=>r.name),...current.map(hostLabel)])].sort((a,b)=>a.localeCompare(b))};
+    },
     async previewHostImport(raw){
       const people=(await query('SELECT * FROM people')).rows,result=prepareHostRows(raw,people);
       return {...result,hash:importDigest(result.rows),baseline:importBaseline(people,result.rows.filter(p=>p.action==='update').map(p=>p.id))};
     },
-    async importHosts(rows,preview){
+    async importHosts(rows,preview,actor='Administrator'){
       const prepared=validatePreparedRows(rows);
       if(importDigest(prepared)!==preview.hash)fail(409,'The import changed. Preview the file again.');
       return db.transaction(async client=>{
@@ -63,16 +72,16 @@ export function makeStore(db, env) {
         const changed=new Set(prepared.map(p=>p.id)),merged=[...current.filter(p=>!changed.has(p.id)),...prepared];
         const s={...defaults,...first(await client.query('SELECT value FROM settings WHERE id=true')).value};
         if(s.enabled)await arrivalsReady(s,merged);
-        for(const p of prepared){await writePerson(client,p);await audit(client,null,'Administrator','host_bulk_'+p.action,'app',{personId:p.id,name:p.name});}
+        for(const p of prepared){await writePerson(client,p);await audit(client,null,actor,'host_bulk_'+p.action,'app',{personId:p.id,name:p.name});}
         return{created:prepared.filter(p=>p.action==='create').length,updated:prepared.filter(p=>p.action==='update').length};
       });
     },
-    async savePhoto(id,url){
+    async savePhoto(id,url,actor='Administrator'){
       return db.transaction(async client=>{
         await client.query('SELECT id FROM settings WHERE id=true FOR UPDATE');
         const row=first(await client.query('UPDATE people SET photo_url=$1 WHERE id=$2 RETURNING *',[url,id]));
         if(!row)fail(404,'Host not found.');
-        await audit(client,null,'Administrator',url?'host_photo_saved':'host_photo_removed','app',{personId:id});return row;
+        await audit(client,null,actor,url?'host_photo_saved':'host_photo_removed','app',{personId:id});return row;
       });
     },
     async photoInUse(url){return Number(first(await query('SELECT count(*) FROM people WHERE photo_url=$1',[url])).count)>0;},
@@ -80,16 +89,16 @@ export function makeStore(db, env) {
       const row = first(await query(`INSERT INTO rate_limits(bucket,hits,expires_at) VALUES($1,1,now()+($2::int * interval '1 second')) ON CONFLICT(bucket) DO UPDATE SET hits=CASE WHEN rate_limits.expires_at<now() THEN 1 ELSE rate_limits.hits+1 END, expires_at=CASE WHEN rate_limits.expires_at<now() THEN excluded.expires_at ELSE rate_limits.expires_at END RETURNING hits`, [bucket, seconds]));
       if (row.hits > maximum) fail(429, 'Too many attempts. Please wait and try again.');
     },
-    async saveSettings(value) {
+    async saveSettings(value,actor='Administrator') {
       await db.transaction(async client => {
         await client.query('SELECT id FROM settings WHERE id=true FOR UPDATE');
         if (value.enabled) await arrivalsReady(value,(await client.query('SELECT * FROM people')).rows);
         await client.query('UPDATE settings SET value=$1::jsonb,updated_at=now() WHERE id=true', [json(value)]);
-        await audit(client, null, 'Administrator', 'settings_updated', 'app', { enabled: value.enabled });
+        await audit(client, null, actor, 'settings_updated', 'app', { enabled: value.enabled });
       });
       return value;
     },
-    async savePerson(p) {
+    async savePerson(p,actor='Administrator') {
       await db.transaction(async client => {
         // Prevent changing the recipient directory between readiness validation and a submission.
         await client.query('SELECT id FROM settings WHERE id=true FOR UPDATE');
@@ -97,7 +106,7 @@ export function makeStore(db, env) {
         const others = (await client.query('SELECT * FROM people WHERE id<>$1', [p.id])).rows;
         if (s.enabled) await arrivalsReady(s, [...others, p]);
         await writePerson(client,p);
-        await audit(client, null, 'Administrator', 'person_saved', 'app', { personId: p.id, name: p.name, active: p.active });
+        await audit(client, null, actor, 'person_saved', 'app', { personId: p.id, name: p.name, active: p.active });
       });
       return p;
     },
@@ -217,10 +226,10 @@ export function makeStore(db, env) {
       if (updated) await audit(db,updated.visit_id,'n8n','notification_' + status,updated.channel,{ jobId: id, kind: updated.kind, recipient: updated.recipient });
       return { recorded: !!updated };
     },
-    async retryJob(id) {
+    async retryJob(id,actor='Administrator') {
       const row = first(await query("UPDATE jobs SET status='pending',error='',claim_token=null,updated_at=now() WHERE id=$1 AND status='failed' AND attempts<3 RETURNING visit_id",[id]));
       if (!row) fail(409,'Only confirmed failed sends with fewer than three attempts can be retried. Accepted and ambiguous sends are not resent.');
-      await audit(db,row.visit_id,'Administrator','notification_retry_requested','app',{ jobId: id });
+      await audit(db,row.visit_id,actor,'notification_retry_requested','app',{ jobId: id });
       return { queued: true };
     },
     async previewCleanup(raw) {
@@ -230,13 +239,13 @@ export function makeStore(db, env) {
       if (ids.length > 5000) fail(400,'Choose a smaller range: at most 5,000 visits can be deleted at once.');
       return { count: ids.length, filters: f, hash: digest(ids) };
     },
-    async cleanup(preview) {
+    async cleanup(preview,actor='Administrator') {
       return db.transaction(async client => {
         const ids = await cleanupRows(client,preview.filters,true);
         if (ids.length !== preview.count || digest(ids) !== preview.hash) fail(409,'Matching visits changed. Preview the deletion again.');
         if (ids.length && first(await client.query("SELECT id FROM jobs WHERE visit_id=ANY($1::uuid[]) AND status='processing' LIMIT 1",[ids]))) fail(409,'Notifications are currently sending for this range. Wait until they finish, then preview again.');
         await client.query('DELETE FROM visits WHERE id=ANY($1::uuid[])',[ids]);
-        await audit(client,null,'Administrator','history_deleted','app',{ count: ids.length, from: preview.filters.from, to: preview.filters.to });
+        await audit(client,null,actor,'history_deleted','app',{ count: ids.length, from: preview.filters.from, to: preview.filters.to });
         return { deleted: ids.length };
       });
     }

@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture,env} from './helpers.js';
+import {createApi} from '../server/api.js';
+import {sign} from '../server/security.js';
+import {defaultPermissions,recoveryUser} from '../src/permissions.js';
+
+const googleEnv={...env,GOOGLE_CLIENT_ID:'fictional.apps.googleusercontent.com',GOOGLE_CLIENT_SECRET:'fictional-google-secret',GOOGLE_ALLOWED_DOMAINS:'srvmedia.com'};
+function mockGoogle(payload={}){
+ let options;
+ return {factory:()=>({generateCodeVerifierAsync:async()=>({codeVerifier:'fictional-verifier',codeChallenge:'fictional-challenge'}),generateAuthUrl:o=>{options=o;return'https://accounts.google.com/o/oauth2/v2/auth?state='+o.state;},getToken:async o=>{assert.equal(o.codeVerifier,'fictional-verifier');return{tokens:{id_token:'fictional-id-token'}};},verifyIdToken:async o=>{assert.equal(o.audience,googleEnv.GOOGLE_CLIENT_ID);return{getPayload:()=>({sub:'subject-1',email:'reader@srvmedia.com',email_verified:true,hd:'srvmedia.com',nonce:options.nonce,...payload})};}}),get options(){return options;}};
+}
+async function startLogin(app,mock){const start=await app(new Request(env.APP_URL+'/api/auth/google/start'));assert.equal(start.status,303);return {cookie:start.headers.getSetCookie()[0].split(';')[0],state:mock.options.state};}
+async function finishLogin(app,start){return app(new Request(env.APP_URL+'/api/auth/google/callback?'+new URLSearchParams({code:'fictional-code',state:start.state}),{headers:{cookie:start.cookie}}));}
+
+test('Google sign-in binds state, nonce, PKCE, verified Workspace identity and allowlisted active users, returning separate cookies',async()=>{
+ const f=await fixture();try{
+  await f.store.saveAppUser({name:'Reader',email:'reader@srvmedia.com',role:'application_user'},recoveryUser());
+  const mock=mockGoogle(),app=createApi(f.store,googleEnv,{googleClientFactory:mock.factory}),start=await startLogin(app,mock);
+  assert.equal(mock.options.code_challenge_method,'S256');assert.deepEqual(mock.options.scope,['openid','email','profile']);
+  const bad=await finishLogin(app,{...start,state:'tampered'});assert(bad.headers.get('location').includes('auth_error=failed'));
+  const result=await finishLogin(app,start);assert.equal(result.headers.get('location'),'/manage');assert.equal(result.headers.getSetCookie().length,2);
+  const cookie=result.headers.getSetCookie().find(c=>c.startsWith('srv_admin=')).split(';')[0];assert(result.headers.getSetCookie()[0].includes('HttpOnly'));assert(result.headers.getSetCookie()[0].includes('Secure'));
+  const session=await(await app(new Request(env.APP_URL+'/api/session',{headers:{cookie}}))).json();assert.equal(session.user.role,'application_user');assert(!session.user.permissions.manage_settings);
+  const headers={cookie,origin:env.APP_URL,'x-csrf-token':session.csrf};
+  await f.created();await f.created({...f.input(),pocIds:[f.people[1].id]});
+  const visits=await(await app(new Request(env.APP_URL+'/api/admin/visits',{headers}))).json();assert.equal(visits.total,2);
+  for(const path of ['/api/admin/settings','/api/admin/people','/api/admin/users','/api/admin/export'])assert.equal((await app(new Request(env.APP_URL+path,{headers}))).status,403,path);
+  for(const path of ['/api/admin/people','/api/admin/cleanup','/api/admin/retry'])assert.equal((await app(new Request(env.APP_URL+path,{method:path.endsWith('people')?'PUT':'POST',headers,body:'{}'}))).status,403,path);
+  assert.equal((await f.db.query("SELECT count(*) FROM audit WHERE action='staff_signed_in' AND actor='reader@srvmedia.com'")).rows[0].count,1);
+ }finally{await f.close();}
+});
+test('Google callbacks reject unapproved users, unverified email, wrong nonce and wrong hosted domain',async()=>{
+ const f=await fixture();try{
+  const cases=[{}, {email_verified:false},{nonce:'wrong'}, {hd:'other.example'}];
+  for(const payload of cases){const mock=mockGoogle(payload),app=createApi(f.store,googleEnv,{googleClientFactory:mock.factory}),response=await finishLogin(app,await startLogin(app,mock));assert(response.headers.get('location').includes('auth_error='));assert(!response.headers.getSetCookie().some(c=>c.startsWith('srv_admin=')));}
+ }finally{await f.close();}
+});
+test('Admin permissions are read fresh for every API request, cannot grant themselves master rights, and deactivation revokes sessions',async()=>{
+ const f=await fixture();try{
+  const saved=await f.store.saveAppUser({email:'admin@srvmedia.com',name:'Admin',role:'admin'},recoveryUser());await f.store.authorizeGoogle({email:saved.email,sub:'admin-sub'});
+  const csrf='fictional-csrf',cookie='srv_admin='+sign({purpose:'admin',provider:'google',userId:saved.id,sub:'admin-sub',hostedDomain:'srvmedia.com',role:'super_admin',csrf,exp:Date.now()+600000},env.SESSION_SECRET),app=createApi(f.store,googleEnv),headers={cookie,origin:env.APP_URL,'x-csrf-token':csrf};
+  assert.equal((await app(new Request(env.APP_URL+'/api/admin/settings',{headers}))).status,200);
+  assert.equal((await app(new Request(env.APP_URL+'/api/admin/users',{method:'PUT',headers,body:JSON.stringify({email:'forged@srvmedia.com',role:'super_admin'})}))).status,403);
+  await f.store.saveAppUser({...saved,permissions:{...saved.permissions,manage_settings:false,manage_people:false}},recoveryUser());
+  assert.equal((await app(new Request(env.APP_URL+'/api/admin/settings',{headers}))).status,403);assert.equal((await app(new Request(env.APP_URL+'/api/admin/people',{headers}))).status,403);
+  await f.store.saveAppUser({...saved,active:false},recoveryUser());assert.equal((await app(new Request(env.APP_URL+'/api/session',{headers}))).status,401);
+ }finally{await f.close();}
+});
+test('the last Google Super Admin is protected, read-only roles cannot gain write permissions, and password recovery can be disabled',async()=>{
+ const f=await fixture();try{
+  const master=await f.store.saveAppUser({email:'master@srvmedia.com',role:'super_admin'},recoveryUser());
+  await assert.rejects(f.store.saveAppUser({...master,active:false},recoveryUser()),/at least one active/);
+  const reader=await f.store.saveAppUser({email:'reader@srvmedia.com',role:'application_user',permissions:defaultPermissions('super_admin')},recoveryUser());assert(reader.permissions.export_visits);assert(!reader.permissions.manage_people);assert(!reader.permissions.manage_users);
+  const app=createApi(f.store,{...googleEnv,DISABLE_PASSWORD_LOGIN:'true'});
+  const response=await app(new Request(env.APP_URL+'/api/login',{method:'POST',headers:{origin:env.APP_URL},body:JSON.stringify({password:env.ADMIN_PASSWORD})}));assert.equal(response.status,403);
+  const legacy='srv_admin='+sign({purpose:'admin',csrf:'test',exp:Date.now()+60000},env.SESSION_SECRET);assert.equal((await app(new Request(env.APP_URL+'/api/session',{headers:{cookie:legacy}}))).status,401);
+ }finally{await f.close();}
+});
+
+test('delegated deletion requires its own confirmation password without sharing Super Admin recovery access',async()=>{
+ const f=await fixture();try{
+  const admin=await f.store.saveAppUser({email:'cleanup@srvmedia.com',role:'admin',permissions:{delete_history:true}},recoveryUser());await f.store.authorizeGoogle({email:admin.email,sub:'cleanup-sub'});
+  const csrf='cleanup-csrf',cookie='srv_admin='+sign({purpose:'admin',provider:'google',userId:admin.id,sub:'cleanup-sub',hostedDomain:'srvmedia.com',csrf,exp:Date.now()+60000},env.SESSION_SECRET),headers={cookie,origin:env.APP_URL,'x-csrf-token':csrf};
+  const app=createApi(f.store,googleEnv),preview=await(await app(new Request(env.APP_URL+'/api/admin/cleanup/preview',{method:'POST',headers,body:JSON.stringify({from:'2000-01-01',to:'2099-12-31'})}))).json();
+  const body=password=>JSON.stringify({token:preview.token,confirmation:'DELETE',password});
+  let r=await app(new Request(env.APP_URL+'/api/admin/cleanup',{method:'POST',headers,body:body(env.ADMIN_PASSWORD)}));assert.equal(r.status,503);assert((await r.json()).error.includes('MANAGE_PASSWORD'));
+  const configured=createApi(f.store,{...googleEnv,MANAGE_PASSWORD:'different-confirmation-password'});
+  r=await configured(new Request(env.APP_URL+'/api/admin/cleanup',{method:'POST',headers,body:body(env.ADMIN_PASSWORD)}));assert.equal(r.status,403);
+  r=await configured(new Request(env.APP_URL+'/api/admin/cleanup',{method:'POST',headers,body:body('different-confirmation-password')}));assert.equal(r.status,200);
+ }finally{await f.close();}
+});

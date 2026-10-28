@@ -6,6 +6,7 @@
 4. Create the separate Neon database and run `db/001-schema.sql` in its SQL Editor. If the earlier package is already installed, apply `db/002-host-only-approvals.sql` and `db/003-host-profiles.sql` before using this update.
 5. Add the private Vercel variables listed in `README.md`, including `ADMIN_PASSWORD`. Redeploy after setting variables.
 6. Open `/manage` and sign in using that password. Add POCs, fixed recipients and messaging settings.
+   For Google login, run `db/004-google-users.sql` if this database already exists. Use `GOOGLE-LOGIN-SETUP.md` to reuse the CSAT Web OAuth client with the additional reception callback and add your own Google email as Super Admin. Super Admin controls each Admin's permissions; Application Users read all history. Keep password recovery until Google has been tested.
 7. Configure the two n8n imports using `n8n/SETUP.md`. Use Gmail OAuth for email, your existing Meta credential for WhatsApp, and a separate Header Auth credential for the reception app.
 8. Get the templates in `n8n/WHATSAPP-TEMPLATES.md` approved. Configure their exact names and language codes.
 9. Test with your own contacts before enabling registration. Generate the new QR from the management screen after the final app URL is ready.

@@ -35,7 +35,7 @@ test('provider errors distinguish confirmed failure from ambiguous acceptance an
  assert.equal(run('WhatsApp delivery result',{error:'timeout'},lookup).json.status,'unknown');
 });
 test('CSV and Excel exports include matching data safely and the Excel audit sheet',async()=>{
- const env={APP_URL:'https://example.com',SESSION_SECRET:'fake-session-secret-at-least-32-chars'},csrf='fake-csrf';
+ const env={APP_URL:'https://example.com',SESSION_SECRET:'fake-session-secret-at-least-32-chars',ADMIN_PASSWORD:'fictional-recovery-password'},csrf='fake-csrf';
  const cookie='srv_admin='+sign({purpose:'admin',exp:Date.now()+10000,csrf},env.SESSION_SECRET);
  const v={id:'visit',reference:'VIS-EXAMPLE',created_at:'2026-10-28T05:00:00Z',visitor_name:'=HYPERLINK("bad")',email:'visitor@example.com',phone:'+919876543210',requested_names:['Person One','Person Two'],purpose:'Meeting',status:'approved',finalized_by:'Fixed Approver',finalized_at:'2026-10-28T05:05:00Z',whatsapp_consent:true};
  const store={list:async()=>({rows:[v]}),exportAudit:async()=>[{reference:v.reference,at:v.finalized_at,actor:v.finalized_by,action:'visit_approved',channel:'email/link',detail:{}}]};

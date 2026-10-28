@@ -1,6 +1,6 @@
 # SRV Media Visitor Centre
 
-Vercel-ready visitor registration and management app, with Neon PostgreSQL records and n8n email/WhatsApp delivery. Verdana, SRV branding, responsive laptop/tablet/mobile layouts. The visitor form needs no login; management screens use password login.
+Vercel-ready visitor registration and management app, with Neon PostgreSQL records and n8n email/WhatsApp delivery. Verdana, SRV branding, responsive laptop/tablet/mobile layouts. The visitor form needs no login; management supports Google Workspace sign-in with Super Admin, Admin and read-only Application User roles, plus owner password recovery during setup.
 
 ## What is included
 
@@ -14,7 +14,8 @@ Vercel-ready visitor registration and management app, with Neon PostgreSQL recor
 - Hosts can have a designation, optional department and optional photo. The visitor list shows **Name (Designation)** and the photo or initials. The recorded visit retains the selected designation labels even if profiles are edited later.
 - Email actions open a secure confirmation/reason page. WhatsApp Approve acts on the verified sender; Reject sends a link to the same reason page. No decision is recorded by opening an email link alone.
 - Optional welcome email/WhatsApp immediately after form submission, before approval, with guest Wi-Fi and company/video links. WhatsApp to guests requires their form opt-in.
-- Dashboard, visitor search, inclusive IST date filters, status/host filters, CSV export, Excel export with audit history, and password-confirmed date-range deletion of finalized visits.
+- Dashboard, visitor search, inclusive IST date filters, multiple statuses/hosts with staged Clear/Cancel/OK controls, Reset all, CSV export, Excel export with audit history, and password-confirmed date-range deletion of finalized visits. OK applies selections; Reset all clears draft and applied selections, dates, search and pagination. Exports use the same applied filters. Host filters include historical designation labels and unlisted names.
+- Google sign-in and an approved-user list with server-enforced roles. Super Admin chooses each Admin's permission checkboxes. Application Users see all visitor history read-only; exports require a separate permission. See [GOOGLE-LOGIN-SETUP.md](GOOGLE-LOGIN-SETUP.md) for the additive database migration, exact callback and first-master setup.
 - n8n delivery outbox with immutable snapshots, safe claim tokens and explicit delivery results. Ambiguous sends are not automatically resent.
 
 ## Upload to your NEW GitHub repository
@@ -41,9 +42,9 @@ If you upload the parent project instead, set Vercel's **Root Directory** to `re
 
 An optional `ADMIN_PASSWORD_HASH` in scrypt format overrides `ADMIN_PASSWORD`. The included helper can produce one, but it is not required for deployment. The `.env.example` contains placeholders only. Do not upload actual environment files or credentials.
 
-5. Deploy/redeploy after setting environment variables. Open `/manage` and sign in with `ADMIN_PASSWORD`.
+5. Deploy/redeploy after setting environment variables. Open `/manage` and sign in with `ADMIN_PASSWORD` through owner recovery access. To enable Google sign-in, existing installations must also run `db/004-google-users.sql`; follow [GOOGLE-LOGIN-SETUP.md](GOOGLE-LOGIN-SETUP.md) and add an active Google Super Admin before disabling password access. Assign Admin permissions in Manage → Application Users. Keep the recovery password private; use a separate `MANAGE_PASSWORD` if delegating history deletion.
 6. Manage → People & recipients: add POCs and fixed recipients. Mark each person's role and active status. Email and phone can be blank for POCs. At least one fixed recipient must be reachable on an enabled channel before registration can open.
-7. Import/configure the n8n workflows described in [n8n/SETUP.md](n8n/SETUP.md). Set the exact authorized sender alias under Manage → Messaging & welcome. Do not enable WhatsApp until all selected templates are approved and configured.
+7. Import/configure the n8n workflows described in [n8n/SETUP.md](n8n/SETUP.md). Set the exact authorized sender alias under Manage → Messaging & welcome. The WhatsApp switch enables host requests, fixed-recipient alerts and opted-in visitor messages; welcome messages also require the welcome switch. Do not enable WhatsApp until all selected templates are approved and configured. Settings can be saved with registration closed during setup. Opening registration requires a valid `N8N_WEBHOOK_SECRET` as well as the application origin/session configuration; the UI names missing variables. Immediate sending needs `N8N_DISPATCH_URL`.
 8. Enable **Accept visitor registrations**. Opening the form never requires a management password. Share `/` as the form URL. The management sidebar generates a QR for the actual deployed origin.
 
 Preview deployments may render the UI, but mutations accept only `APP_URL` as their origin. Use a separate preview database, separate secrets, separate n8n test workflows and a matching preview `APP_URL` for full preview testing. Do not send preview notifications to production recipients.

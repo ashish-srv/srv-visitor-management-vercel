@@ -1,9 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { defaults, fail, AppError, visitInput, personInput, settingsInput, text, phone, isUuid, sheetText, actionAccess } from './domain.js';
-import { sign, verify, same, adminPasswordMatches, requireOrigin, ipKey, waSignature } from './security.js';
+import { sign, verify, same, adminPasswordMatches, managePasswordMatches, requireOrigin, ipKey, waSignature } from './security.js';
 import { rejectionPrompt } from './messages.js';
 import {parseHostFile,hostWorkbook} from './host-import.js';
 import {uploadHeadshot,removeHeadshot} from './host-photos.js';
+import {setupStatus} from './setup.js';
+import {googleSettings,googleStart,googleCallback,expiredGoogleCookie,passwordEnabled} from './google-auth.js';
+import {hasPermission,recoveryUser} from '../src/permissions.js';
 
 const json = (value, status = 200, headers = {}) => new Response(JSON.stringify(value), { status, headers: { 'content-type':'application/json; charset=utf-8', 'cache-control':'no-store', ...headers } });
 const parse = async (request,limit=100000) => {
@@ -19,15 +22,38 @@ export async function dispatch(env) {
     await fetch(url,{ method:'POST', headers:{ 'content-type':'application/json','x-reception-secret':env.N8N_WEBHOOK_SECRET }, body:'{}', signal:AbortSignal.timeout(3000), redirect:'error' });
   } catch { /* Saved jobs remain queued; n8n's recovery worker can drain them. */ }
 }
-function session(request, env, mutation = false) {
+async function session(request, env, store, mutation = false) {
   const cookie = (request.headers.get('cookie') || '').split(';').map(x => x.trim()).find(x => x.startsWith('srv_admin='));
   const claim = verify(cookie?.slice('srv_admin='.length),env.SESSION_SECRET,'admin');
   if (mutation) {
     requireOrigin(request,new URL(env.APP_URL).origin);
     if (!same(request.headers.get('x-csrf-token'),claim.csrf)) fail(403,'Refresh the management page and try again.');
   }
-  return claim;
+  if(claim.provider==='google'){
+    if(!googleSettings(env).domains.includes(claim.hostedDomain))fail(401,'Your Google domain is no longer allowed.');
+    if(!isUuid(claim.userId)||!claim.sub)fail(401,'Sign in again.');
+    const user=await store.sessionUser(claim.userId,claim.sub);if(!user)fail(401,'Your application access is inactive. Contact a Super Admin.');
+    return {...claim,user};
+  }
+  if(claim.provider&&claim.provider!=='password')fail(401,'Sign in again.');
+  if(!passwordEnabled(env))fail(401,'Password access is disabled. Sign in with Google.');
+  return {...claim,user:recoveryUser()};
 }
+function routePermission(path){
+  if(path.startsWith('/api/admin/users'))return 'manage_users';
+  if(path==='/api/admin/setup'||path==='/api/admin/settings')return 'manage_settings';
+  if(path.startsWith('/api/admin/people')||path.startsWith('/api/admin/hosts'))return 'manage_people';
+  if(path.startsWith('/api/admin/cleanup'))return 'delete_history';
+  if(path==='/api/admin/export')return 'export_visits';
+  if(path==='/api/admin/retry'||path==='/api/admin/dispatch')return 'retry_notifications';
+  return 'view_visits';
+}
+function staffSession(user,env,extra={}){
+  const csrf=randomBytes(24).toString('hex');
+  return {csrf,user,token:sign({purpose:'admin',provider:user.provider,userId:user.id,...extra,csrf,exp:Date.now()+4*3600000},env.SESSION_SECRET)};
+}
+function redirect(location,cookies=[]){const headers=new Headers({'location':location,'cache-control':'no-store'});for(const value of cookies)headers.append('set-cookie',value);return new Response(null,{status:303,headers});}
+
 const cookie = (value, maxAge) => `srv_admin=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
 function requireWorker(request,env) {
   if (!env.N8N_WEBHOOK_SECRET || env.N8N_WEBHOOK_SECRET.length < 32 || !same(request.headers.get('x-reception-secret'),env.N8N_WEBHOOK_SECRET)) fail(401,'Invalid workflow authorization.');
@@ -49,12 +75,24 @@ async function inbound(message,store,env) {
   return { ...result, followUp:{to:sender.replace(/^\+/,''),text:`Request ${visit.reference}: ${result.status}${result.isFinal?' (final)':' (awaiting hosts)'}. ${result.message||''}`} };
 }
 
-export function createApi(store, env = process.env) {
+export function createApi(store, env = process.env, dependencies = {}) {
   return async function api(request) {
     try {
       const url = new URL(request.url), path = url.pathname.replace(/\/$/,''), method = request.method;
       if (path === '/api/health') return json({ service:'SRV Visitor Centre', configured:!!(env.DATABASE_URL && env.SESSION_SECRET && env.APP_URL) });
       if (!env.APP_URL || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) fail(503,'Finish the Vercel environment configuration.');
+      if(path==='/api/auth/status'&&method==='GET')return json({googleEnabled:googleSettings(env).configured,passwordEnabled:passwordEnabled(env)});
+      if(path==='/api/auth/google/start'&&method==='GET'){
+        await store.rateLimit('google:'+ipKey(request,env.SESSION_SECRET),20,600);
+        const start=await googleStart(env,dependencies.googleClientFactory);return redirect(start.url,[start.cookie]);
+      }
+      if(path==='/api/auth/google/callback'&&method==='GET'){
+        try{
+          if(url.searchParams.has('error'))return redirect('/manage?auth_error=cancelled',[expiredGoogleCookie()]);
+          const identity=await googleCallback(request,env,store,dependencies.googleClientFactory),login=staffSession(identity.user,env,{sub:identity.sub,hostedDomain:identity.hostedDomain});
+          return redirect('/manage',[cookie(login.token,4*3600),expiredGoogleCookie()]);
+        }catch(error){return redirect('/manage?auth_error='+({403:'not_allowed',503:'setup_required'}[error.status]||'failed'),[expiredGoogleCookie()]);}
+      }
       if (path === '/api/public/config' && method === 'GET') {
         const s = await store.settings(), people = await store.people();
         return json({ officeName:s.officeName,enabled:s.enabled,whatsappEnabled:s.whatsappEnabled,pocs:people.filter(p => p.active && p.is_poc).map(({id,name,designation,department,photo_url}) => ({id,name,designation,department,photo_url})) });
@@ -69,13 +107,14 @@ export function createApi(store, env = process.env) {
       if (path === '/api/login' && method === 'POST') {
         requireOrigin(request,new URL(env.APP_URL).origin);
         await store.rateLimit('login:' + ipKey(request,env.SESSION_SECRET),10,900);
+        if(!passwordEnabled(env))fail(403,'Password access is disabled. Sign in with Google.');
         const body = await parse(request), password = text(body.password,200);
         if (!adminPasswordMatches(password,env)) fail(401,'Incorrect management password.');
-        const csrf = randomBytes(24).toString('hex');
-        return json({csrf},200,{'set-cookie':cookie(sign({purpose:'admin',exp:Date.now()+4*3600000,csrf},env.SESSION_SECRET),4*3600)});
+        const login=staffSession(recoveryUser(),env);await store.recordSignIn?.(login.user);
+        return json({csrf:login.csrf,user:login.user},200,{'set-cookie':cookie(login.token,4*3600)});
       }
-      if (path === '/api/session' && method === 'GET') return json({csrf:session(request,env).csrf});
-      if (path === '/api/logout' && method === 'POST') { session(request,env,true); return json({ok:true},200,{'set-cookie':cookie('',0)}); }
+      if (path === '/api/session' && method === 'GET') {const current=await session(request,env,store);return json({csrf:current.csrf,user:current.user});}
+      if (path === '/api/logout' && method === 'POST') { await session(request,env,store,true); return json({ok:true},200,{'set-cookie':cookie('',0)}); }
       if (path === '/api/action/view' && method === 'POST') {
         const body = await parse(request), claim = verify(body.token,env.SESSION_SECRET,'approval');
         return json(await store.actionView(claim));
@@ -97,12 +136,17 @@ export function createApi(store, env = process.env) {
         if (path === '/api/automation/whatsapp' && method === 'POST') return json(await inbound(await parse(request),store,env));
       }
       if (path.startsWith('/api/admin/')) {
-        session(request,env,method !== 'GET');
+        const current=await session(request,env,store,method !== 'GET'),actor=current.user.email||current.user.name;
+        if(!hasPermission(current.user,routePermission(path)))fail(403,'Your role does not have permission for this action.');
+        if(path==='/api/admin/users'&&method==='GET')return json(await store.appUsers());
+        if(path==='/api/admin/users'&&method==='PUT')return json(await store.saveAppUser(await parse(request),current.user));
         if (path === '/api/admin/stats' && method === 'GET') return json(await store.stats());
+        if (path === '/api/admin/setup' && method === 'GET') return json(setupStatus(env));
+        if (path === '/api/admin/filter-options' && method === 'GET') return json(await store.filterOptions());
         if (path === '/api/admin/settings' && method === 'GET') return json(await store.settings());
-        if (path === '/api/admin/settings' && method === 'PUT') return json(await store.saveSettings(settingsInput(await parse(request))));
+        if (path === '/api/admin/settings' && method === 'PUT') return json(await store.saveSettings(settingsInput(await parse(request)),actor));
         if (path === '/api/admin/people' && method === 'GET') return json(await store.people());
-        if (path === '/api/admin/people' && method === 'PUT') return json(await store.savePerson(personInput(await parse(request))));
+        if (path === '/api/admin/people' && method === 'PUT') return json(await store.savePerson(personInput(await parse(request)),actor));
         if(path==='/api/admin/hosts/template'&&method==='GET')return new Response(await hostWorkbook(),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="SRV_Host_Upload_Template.xlsx"','cache-control':'no-store'}});
         if(path==='/api/admin/hosts/export'&&method==='GET')return new Response(await hostWorkbook(await store.people()),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="SRV_Hosts_For_Update.xlsx"','cache-control':'no-store'}});
         if(path==='/api/admin/hosts/import/preview'&&method==='POST'){
@@ -111,7 +155,7 @@ export function createApi(store, env = process.env) {
         }
         if(path==='/api/admin/hosts/import'&&method==='POST'){
           const body=await parse(request,3000000),preview=verify(body.token,env.SESSION_SECRET,'host_import');
-          return json(await store.importHosts(body.rows,preview));
+          return json(await store.importHosts(body.rows,preview,actor));
         }
         if(path==='/api/admin/people/photo'&&['POST','DELETE'].includes(method)){
           const body=await parse(request,800000);if(!isUuid(body.personId))fail(400,'Invalid person ID.');
@@ -119,7 +163,7 @@ export function createApi(store, env = process.env) {
           let uploaded='',person;
           try{
             if(method==='POST')uploaded=await uploadHeadshot(body.photoData,env);
-            person=await store.savePhoto(body.personId,uploaded);
+            person=await store.savePhoto(body.personId,uploaded,actor);
           }catch(error){if(uploaded)await removeHeadshot(uploaded,env);throw error;}
           // A cleanup failure must not remove the newly committed profile photo.
           try{if(previous.photo_url&&previous.photo_url!==uploaded&&!await store.photoInUse(previous.photo_url))await removeHeadshot(previous.photo_url,env);}catch{}
@@ -129,7 +173,7 @@ export function createApi(store, env = process.env) {
         const detail = path.match(/^\/api\/admin\/visits\/([a-f0-9-]+)$/);
         if (detail && method === 'GET' && isUuid(detail[1])) return json(await store.detail(detail[1]));
         if (path === '/api/admin/dispatch' && method === 'POST') { await dispatch(env); return json({ queued:true }); }
-        if (path === '/api/admin/retry' && method === 'POST') { const body = await parse(request); if (!isUuid(body.id)) fail(400,'Invalid job.'); const result = await store.retryJob(body.id); await dispatch(env); return json(result); }
+        if (path === '/api/admin/retry' && method === 'POST') { const body = await parse(request); if (!isUuid(body.id)) fail(400,'Invalid job.'); const result = await store.retryJob(body.id,actor); await dispatch(env); return json(result); }
         if (path === '/api/admin/cleanup/preview' && method === 'POST') {
           const preview = await store.previewCleanup(await parse(request));
           return json({count:preview.count,token:sign({purpose:'cleanup',...preview,exp:Date.now()+600000},env.SESSION_SECRET)});
@@ -137,8 +181,8 @@ export function createApi(store, env = process.env) {
         if (path === '/api/admin/cleanup' && method === 'POST') {
           const body = await parse(request);
           await store.rateLimit('cleanup:' + ipKey(request,env.SESSION_SECRET),10,900);
-          if (body.confirmation !== 'DELETE' || !adminPasswordMatches(text(body.password,200),env)) fail(403,'Type DELETE and re-enter the correct management password.');
-          return json(await store.cleanup(verify(body.token,env.SESSION_SECRET,'cleanup')));
+          if (body.confirmation !== 'DELETE' || !managePasswordMatches(text(body.password,200),env,current.user)) fail(403,'Type DELETE and enter the correct management confirmation password.');
+          return json(await store.cleanup(verify(body.token,env.SESSION_SECRET,'cleanup'),actor));
         }
         if (path === '/api/admin/export' && method === 'GET') {
           const {rows} = await store.list(Object.fromEntries(url.searchParams),1,true);

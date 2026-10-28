@@ -14,6 +14,11 @@ export function adminPasswordMatches(password, env) {
   if (!env.ADMIN_PASSWORD || env.ADMIN_PASSWORD.length < 12) fail(503,'Set a management password of at least 12 characters in Vercel.');
   return same(password,env.ADMIN_PASSWORD);
 }
+export function managePasswordMatches(password,env,user){
+  if(env.MANAGE_PASSWORD){if(env.MANAGE_PASSWORD.length<12)fail(503,'MANAGE_PASSWORD must have at least 12 characters.');return same(password,env.MANAGE_PASSWORD);}
+  if(user.role!=='super_admin')fail(503,'Set a separate MANAGE_PASSWORD in Vercel Production before delegating deletion to Admin. Keep the recovery login password private.');
+  return adminPasswordMatches(password,env);
+}
 export function sign(payload, secret) {
   if (!secret || secret.length < 32) fail(503, 'Configure the application session secret.');
   const data = Buffer.from(JSON.stringify(payload)).toString('base64url');
