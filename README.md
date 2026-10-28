@@ -4,7 +4,7 @@ Vercel-ready visitor registration and management app, with Neon PostgreSQL recor
 
 ## What is included
 
-- Self-service check-in with the Indian flag and **+91 selected by default**, selectable international calling codes, searchable multiple POCs, and an optional typed unlisted name. POC IDs and contact details are not displayed in the guest list. After submission, **Register another visitor** clears the previous details and starts a new request.
+- Self-service check-in with the Indian flag and **+91 selected by default**, selectable international calling codes, a searchable multi-select host dropdown with photos/designations and Clear/Cancel/OK controls, plus an optional typed unlisted name. POC IDs and contact details are not displayed in the guest list. After submission, **Register another visitor** clears the previous details and starts a new request.
 - Selected reachable hosts receive personal approval actions. Other fixed recipients receive information only. Duplicate contacts are combined, and hosts without contacts still appear in the form.
 - **Only selected hosts can approve or reject.** Any selected host approval approves the visit; all selected hosts must reject with reasons for rejection. Fixed recipients who are not selected hosts receive informational arrival and final-decision notifications, with no approval buttons. The server also rejects any old fixed-only action link.
 - A fixed recipient who is also a selected host receives one combined approval request per channel, not two arrival copies. They also receive the later outcome as a fixed recipient. Other selected hosts see the result on their existing action page; staff outcome alerts go to the fixed recipients. The visitor continues to receive their opted-in status updates.
