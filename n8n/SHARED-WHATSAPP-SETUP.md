@@ -94,6 +94,27 @@ Inspect the n8n executions too: the CSAT engine and WhatsApp-send node must not 
 
 For a purely offline check of the helper, append `-SelfTest`. It validates a standard HMAC test vector and synthetic fixture/URL constraints without making HTTP requests.
 
+### If the first valid-signature probe returns HTTP 503
+
+An earlier router export omitted a binary restoration step: the built-in Crypto v1 node drops the raw binary from its output after hashing. `Read verified Meta event` then cannot read the signed raw body, so it returns 503. The corrected export includes **Restore signed raw body** between **Calculate Meta signature** and **Read verified Meta event**.
+
+You can fix an already-configured router without replacing its secrets or URLs:
+
+1. Add a **Code** node, name it **Restore signed raw body**, choose **JavaScript** and **Run Once for All Items**.
+2. Paste:
+
+```javascript
+const signed = $input.first();
+const original = $('Meta incoming messages').first();
+if (!original.binary?.data) throw new Error('Enable Raw Body on Meta incoming messages.');
+return [{ json: signed.json, binary: { data: original.binary.data }, pairedItem: { item: 0 } }];
+```
+
+3. Replace the direct connection with **Calculate Meta signature -> Restore signed raw body -> Read verified Meta event**. Keep the downstream nodes unchanged and retain **Raw Body** on the original Meta webhook.
+4. Save/publish only this new router and run the helper again, keeping the live Meta callback unchanged. The receipt should return HTTP 200 with `processed:0`; an invalid signature must still return HTTP 401.
+
+If the 503 persists, inspect Workflow 03's latest execution. Share the failed node name, sanitized error and the JSON output of **Read verified Meta event**; do not share the Crypto node parameters or App Secret. HTTP 503 can also indicate a failed forwarding destination on later probes. Restoring the original binary must not be replaced with hashing a JSON reserialization or skipping signature checks.
+
 ## 5. Approved callback switch
 
 1. Publish Workflow 03 after its nodes and credentials have been validated.

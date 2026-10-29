@@ -91,7 +91,8 @@ const forward=(name,credential,x,y)=>node(name,'n8n-nodes-base.httpRequest',{
 const gatewayNodes=[
  node('Meta incoming messages','n8n-nodes-base.webhook',{httpMethod:'POST',path:'srv-shared-whatsapp-inbound',authentication:'none',responseMode:'responseNode',options:{rawBody:true}},[0,0],2.1),
  crypto('Calculate Meta signature',true,240,0),
- allCode('Read verified Meta event',`return [{json:await (${verifyMetaEvent.toString()})($input.first(),()=>this.helpers.getBinaryDataBuffer(0,'data'))}];`,480,0),
+ allCode('Restore signed raw body',"const signed = $input.first();\nconst original = $('Meta incoming messages').first();\nif (!original.binary?.data) throw new Error('Enable Raw Body on Meta incoming messages.');\nreturn [{ json: signed.json, binary: { data: original.binary.data }, pairedItem: { item: 0 } }];",440,-200),
+ allCode('Read verified Meta event',`return [{json:await (${verifyMetaEvent.toString()})($input.first(),()=>this.helpers.getBinaryDataBuffer(0,'data'))}];`,680,-200),
  iff('Meta signature is valid','={{ $json.verified === true }}',720,0),
  respond('Reject unverified event','json','={{ {ok:false} }}','={{ $json.statusCode || 401 }}',960,220),
  code('Routing configuration',"return {json:{...$json,config:{phoneNumberId:'YOUR_PHONE_NUMBER_ID',visitorWebhookUrl:'https://YOUR-N8N-HOST/webhook/srv-visitor-whatsapp-action',csatWebhookUrl:'https://YOUR-N8N-HOST/webhook/csat-whatsapp-inbound'}}};",960,-100),
@@ -119,7 +120,7 @@ const gatewayNodes=[
  node('Setup notes','n8n-nodes-base.stickyNote',{width:560,height:360,content:'## Shared WhatsApp receiving workflow (keep CSAT unchanged)\n1. Import INACTIVE; configure the two Production destination URLs and shared Phone Number ID.\n2. Forward visitor button: select Reception app secret. Forward CSAT event: no new credential (matches the supplied CSAT export).\n3. Uses built-in Crypto v1 for older n8n installations. Enter the SAME existing Meta App Secret privately in the Secret field of all three Crypto nodes. No Crypto credential or custom-node installation is needed. Configured JSON exports contain the secret; redact before sharing.\n4. Run Prepare callback token manually; copy metaVerifyToken from Get Meta verification token.\n5. Test both destinations and rollback before switching Meta callback. Use the POST Production URL as callback; GET has the same path. Do not alter the original CSAT webhook or activate a duplicate CSAT router.\nRead SHARED-WHATSAPP-SETUP.md.'},[600,1000],1)
 ];
 const gateway={name:'SRV Visitor 03 - Shared WhatsApp incoming router',active:false,nodes:gatewayNodes,connections:{
- 'Meta incoming messages':{main:[[connection('Calculate Meta signature')]]},'Calculate Meta signature':{main:[[connection('Read verified Meta event')]]},
+ 'Meta incoming messages':{main:[[connection('Calculate Meta signature')]]},'Calculate Meta signature':{main:[[connection('Restore signed raw body')]]},'Restore signed raw body':{main:[[connection('Read verified Meta event')]]},
  'Read verified Meta event':{main:[[connection('Meta signature is valid')]]},'Meta signature is valid':{main:[[connection('Routing configuration')],[connection('Reject unverified event')]]},
  'Routing configuration':{main:[[connection('Split verified messages')]]},'Split verified messages':{main:[[connection('One incoming message at a time')]]},
  'One incoming message at a time':{main:[[connection('Summarize forwarding')],[connection('Has a message to forward')]]},

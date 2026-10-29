@@ -43,6 +43,20 @@
       "notes": "Compatibility: built-in Crypto v1. Privately enter the SAME existing Meta App Secret in this node's Secret field and the other two Crypto nodes. No Crypto credential is used in v1. Configured workflow exports include this secret: remove it before sharing. Do not use the WhatsApp access token or Reception app secret here."
     },
     {
+      "id": "restore-signed-raw-body",
+      "name": "Restore signed raw body",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const signed = $input.first();\nconst original = $('Meta incoming messages').first();\nif (!original.binary?.data) throw new Error('Enable Raw Body on Meta incoming messages.');\nreturn [{ json: signed.json, binary: { data: original.binary.data }, pairedItem: { item: 0 } }];"
+      },
+      "position": [
+        440,
+        -200
+      ],
+      "typeVersion": 2
+    },
+    {
       "id": "read-verified-meta-event",
       "name": "Read verified Meta event",
       "type": "n8n-nodes-base.code",
@@ -51,8 +65,8 @@
         "jsCode": "return [{json:await (async function verifyMetaEvent(item, readRaw) {\n  const supplied = item?.json?.headers?.['x-hub-signature-256'];\n  const expected = item?.json?.calculatedSignature;\n  if (typeof supplied !== 'string' || !/^sha256=[a-f0-9]{64}$/.test(supplied) ||\n      typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) {\n    return { verified:false, statusCode:401 };\n  }\n  let difference = 0;\n  for (let i=0;i<64;i++) difference |= supplied.charCodeAt(i+7) ^ expected.charCodeAt(i);\n  if (difference) return { verified:false, statusCode:401 };\n  let raw;\n  try { raw = await readRaw(); } catch { return { verified:false, statusCode:503 }; }\n  if (!raw?.length || raw.length > 1048576) return { verified:false, statusCode:400 };\n  let envelope;\n  try { envelope = JSON.parse(raw.toString('utf8')); } catch { return { verified:false, statusCode:400 }; }\n  if (envelope?.object !== 'whatsapp_business_account' || !Array.isArray(envelope.entry)) {\n    return { verified:false, statusCode:400 };\n  }\n  // Forward only the bytes actually checked by Crypto, never an independently supplied JSON body.\n  return { verified:true, envelope };\n})($input.first(),()=>this.helpers.getBinaryDataBuffer(0,'data'))}];"
       },
       "position": [
-        480,
-        0
+        680,
+        -200
       ],
       "typeVersion": 2
     },
@@ -606,6 +620,17 @@
       ]
     },
     "Calculate Meta signature": {
+      "main": [
+        [
+          {
+            "node": "Restore signed raw body",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore signed raw body": {
       "main": [
         [
           {

@@ -10,9 +10,9 @@ import {verificationLabel} from '../scripts/lib/shared-whatsapp-router.mjs';
 const workflow=JSON.parse(readFileSync(new URL('../n8n/03-shared-whatsapp-router.json',import.meta.url),'utf8'));
 const get=name=>workflow.nodes.find(node=>node.name===name);
 const source=name=>get(name).parameters.jsCode;
-function run(name,items,helpers={}){
+function run(name,items,helpers={},lookup={}){
  // n8n Code does not guarantee globals such as URL, require, process or Buffer.
- const context=vm.createContext({$json:items[0]?.json,$input:{first:()=>items[0],all:()=>items},helpers});
+ const context=vm.createContext({$json:items[0]?.json,$input:{first:()=>items[0],all:()=>items},$:name=>({first:()=>lookup[name]}),helpers});
  return vm.runInContext(`(async function(){${source(name)}\n}).call({helpers})`,context);
 }
 const config={phoneNumberId:'123456789',visitorWebhookUrl:'https://automation.example/webhook/srv-visitor-whatsapp-action',csatWebhookUrl:'https://automation.example/webhook/csat-whatsapp-inbound'};
@@ -72,6 +72,29 @@ test('only signed raw bytes are routed; missing, wrong and tampered Meta signatu
  for(const invalidRaw of [Buffer.from('{'),Buffer.from('{}'),Buffer.alloc(1048577)]){
   const r=await run('Read verified Meta event',[{json:{headers:{'x-hub-signature-256':'sha256='+hmac(invalidRaw)},calculatedSignature:hmac(invalidRaw)}}],{getBinaryDataBuffer:async()=>invalidRaw});assert.equal(r[0].json.verified,false);assert.equal(r[0].json.statusCode,400);
  }
+});
+
+test('Crypto v1 consumes binary output; restoring the original webhook binary fixes the status-receipt 503 without bypassing signatures',async()=>{
+ const body=envelope([]);delete body.entry[0].changes[0].value.messages;body.entry[0].changes[0].value.statuses=[{id:'wamid.probe',status:'delivered'}];
+ const raw=Buffer.from(JSON.stringify(body)),binary={data:{data:raw.toString('base64'),mimeType:'application/json'}};
+ const original={json:{headers:{'x-hub-signature-256':'sha256='+hmac(raw)},body},binary};
+ // Native Crypto v1 returns JSON + HMAC but deliberately omits consumed binary.
+ const cryptoOutput={json:{...original.json,calculatedSignature:hmac(raw)}};
+ assert.equal(cryptoOutput.binary,undefined);
+ const broken=(await run('Read verified Meta event',[cryptoOutput],{getBinaryDataBuffer:async()=>{throw new Error('No binary data exists.');}}))[0].json;
+ assert.equal(broken.verified,false);assert.equal(broken.statusCode,503);
+ const restored=await run('Restore signed raw body',[cryptoOutput],{}, {'Meta incoming messages':original});
+ assert.equal(restored[0].binary.data.data,binary.data.data);assert.equal(restored[0].json.calculatedSignature,hmac(raw));
+ const read=()=>Buffer.from(restored[0].binary.data.data,'base64');
+ const verifiedEvent=(await run('Read verified Meta event',restored,{getBinaryDataBuffer:read}))[0].json;assert.equal(verifiedEvent.verified,true);
+ const jobs=await run('Split verified messages',[{json:{...verifiedEvent,config}}]);assert.equal(jobs.length,1);assert.equal(jobs[0].json.route,'ignore');
+ const ignored=await run('Ignore status receipt',jobs),result=(await run('Summarize forwarding',[ignored]))[0].json;
+ assert.equal(result.statusCode,200);assert.equal(result.processed,0);assert.equal(result.ok,true);
+ const tampered=await run('Restore signed raw body',[{json:{...cryptoOutput.json,headers:{'x-hub-signature-256':'sha256='+'0'.repeat(64)}}}],{}, {'Meta incoming messages':original});
+ assert.equal((await run('Read verified Meta event',tampered,{getBinaryDataBuffer:read}))[0].json.verified,false);
+ const connections=workflow.connections;
+ assert.equal(connections['Calculate Meta signature'].main[0][0].node,'Restore signed raw body');assert.equal(connections['Restore signed raw body'].main[0][0].node,'Read verified Meta event');
+ await assert.rejects(run('Restore signed raw body',[cryptoOutput],{}, {'Meta incoming messages':{json:original.json}}),/Raw Body/);
 });
 
 test('verification challenge is returned only for the derived token and correct request shape',async()=>{
