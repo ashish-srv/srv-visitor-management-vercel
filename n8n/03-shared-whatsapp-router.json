@@ -31,15 +31,16 @@
         "binaryPropertyName": "data",
         "type": "SHA256",
         "dataPropertyName": "calculatedSignature",
-        "encoding": "hex"
+        "encoding": "hex",
+        "secret": ""
       },
       "position": [
         240,
         0
       ],
-      "typeVersion": 2,
+      "typeVersion": 1,
       "notesInFlow": true,
-      "notes": "Select the same saved Crypto credential on all three Crypto nodes. Hmac Secret must be the Meta App Secret for the app sending callbacks, not its access token or Reception app secret."
+      "notes": "Compatibility: built-in Crypto v1. Privately enter the SAME existing Meta App Secret in this node's Secret field and the other two Crypto nodes. No Crypto credential is used in v1. Configured workflow exports include this secret: remove it before sharing. Do not use the WhatsApp access token or Reception app secret here."
     },
     {
       "id": "read-verified-meta-event",
@@ -435,15 +436,16 @@
         "value": "srv-shared-whatsapp-webhook-verification-v1",
         "type": "SHA256",
         "dataPropertyName": "metaVerifyToken",
-        "encoding": "hex"
+        "encoding": "hex",
+        "secret": ""
       },
       "position": [
         240,
         620
       ],
-      "typeVersion": 2,
+      "typeVersion": 1,
       "notesInFlow": true,
-      "notes": "Select the same saved Crypto credential on all three Crypto nodes. Hmac Secret must be the Meta App Secret for the app sending callbacks, not its access token or Reception app secret."
+      "notes": "Compatibility: built-in Crypto v1. Privately enter the SAME existing Meta App Secret in this node's Secret field and the other two Crypto nodes. No Crypto credential is used in v1. Configured workflow exports include this secret: remove it before sharing. Do not use the WhatsApp access token or Reception app secret here."
     },
     {
       "id": "check-meta-verification",
@@ -564,15 +566,16 @@
         "value": "srv-shared-whatsapp-webhook-verification-v1",
         "type": "SHA256",
         "dataPropertyName": "metaVerifyToken",
-        "encoding": "hex"
+        "encoding": "hex",
+        "secret": ""
       },
       "position": [
         240,
         1000
       ],
-      "typeVersion": 2,
+      "typeVersion": 1,
       "notesInFlow": true,
-      "notes": "Select the same saved Crypto credential on all three Crypto nodes. Hmac Secret must be the Meta App Secret for the app sending callbacks, not its access token or Reception app secret."
+      "notes": "Compatibility: built-in Crypto v1. Privately enter the SAME existing Meta App Secret in this node's Secret field and the other two Crypto nodes. No Crypto credential is used in v1. Configured workflow exports include this secret: remove it before sharing. Do not use the WhatsApp access token or Reception app secret here."
     },
     {
       "id": "setup-notes",
@@ -580,8 +583,8 @@
       "type": "n8n-nodes-base.stickyNote",
       "parameters": {
         "width": 560,
-        "height": 320,
-        "content": "## Shared WhatsApp receiving workflow (keep CSAT unchanged)\n1. Import INACTIVE; configure the two Production destination URLs and shared Phone Number ID.\n2. Forward visitor button: select Reception app secret. Forward CSAT event: no new credential (matches the supplied CSAT export).\n3. Select a saved Crypto credential with the Meta App Secret on all three Crypto nodes. Requires Crypto v2.\n4. Run Prepare callback token manually; copy metaVerifyToken from Get Meta verification token.\n5. Test both destinations and rollback before switching Meta callback. Use the POST Production URL as callback; GET has the same path. Do not alter the original CSAT webhook or activate a duplicate CSAT router.\nRead SHARED-WHATSAPP-SETUP.md."
+        "height": 360,
+        "content": "## Shared WhatsApp receiving workflow (keep CSAT unchanged)\n1. Import INACTIVE; configure the two Production destination URLs and shared Phone Number ID.\n2. Forward visitor button: select Reception app secret. Forward CSAT event: no new credential (matches the supplied CSAT export).\n3. Uses built-in Crypto v1 for older n8n installations. Enter the SAME existing Meta App Secret privately in the Secret field of all three Crypto nodes. No Crypto credential or custom-node installation is needed. Configured JSON exports contain the secret; redact before sharing.\n4. Run Prepare callback token manually; copy metaVerifyToken from Get Meta verification token.\n5. Test both destinations and rollback before switching Meta callback. Use the POST Production URL as callback; GET has the same path. Do not alter the original CSAT webhook or activate a duplicate CSAT router.\nRead SHARED-WHATSAPP-SETUP.md."
       },
       "position": [
         600,

@@ -1,6 +1,6 @@
 # n8n setup
 
-Import workflows 01 and 02 **inactive**, then choose credentials and configure them before publishing. If sharing CSAT's WhatsApp number, also import the separate workflow 03 as described below. The three exports contain no tokens, credential IDs or CSAT project URLs. Their parameters target standard n8n nodes; check imported node fields in your installed n8n version. Workflow 03 requires Crypto v2.
+Import workflows 01 and 02 **inactive**, then choose credentials and configure them before publishing. If sharing CSAT's WhatsApp number, also import the separate workflow 03 as described below. The three supplied exports contain no tokens, credential IDs or CSAT project URLs. Their parameters target standard n8n nodes; check imported node fields in your installed n8n version. Workflow 03 now uses the older built-in Crypto v1, with the Meta App Secret entered privately in each Crypto node's Secret field. Configured exports include those Secret values; remove them before sharing.
 
 ## Credentials for workflows 01 and 02
 
@@ -35,7 +35,7 @@ The supplied CSAT v3 Birthday Reply Isolation export was reviewed to confirm its
 
 ## Workflow 03: separate shared-number receiver
 
-See [SHARED-WHATSAPP-SETUP.md](SHARED-WHATSAPP-SETUP.md) for the exact node credentials, Meta App Secret location, token generation, destination URLs, controlled tests and callback rollback. The only new credential is a saved Crypto credential with Meta's App Secret. The visitor forward reuses Reception app secret; SMTP and Meta sending credentials stay in workflows 01/02. No additional Vercel variable is required.
+See [SHARED-WHATSAPP-SETUP.md](SHARED-WHATSAPP-SETUP.md) for the exact node settings, Meta App Secret location, token generation, destination URLs, controlled tests and callback rollback. Enter the existing Meta App Secret privately in the Secret field of all three built-in Crypto v1 nodes; no Crypto credential, custom-node installation or n8n upgrade is required for this compatibility fix. The visitor forward reuses Reception app secret; SMTP and Meta sending credentials stay in workflows 01/02. No additional Vercel variable is required.
 
 ## Template names
 

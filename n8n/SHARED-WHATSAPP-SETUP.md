@@ -25,43 +25,47 @@ Copy these **Production** URLs from n8n, not the test URLs:
 
 Enter them in Workflow 03's `Routing configuration` Code node, keeping the quotes. The defaults are placeholders. The destinations must be distinct HTTPS `/webhook/...` URLs. Do not point either destination back to Workflow 03. Keep Workflow 02 and the original CSAT workflow published.
 
-## 2. Select credentials in Workflow 03
+## 2. Configure secrets and credentials in Workflow 03
 
 | Node | Credential |
 |---|---|
 | `Forward visitor button` | Existing **Reception app secret** Header Auth (`x-reception-secret`, same value as Vercel `N8N_WEBHOOK_SECRET`) |
 | `Forward CSAT event` | **None**; matches the receiving webhook in the supplied CSAT export |
-| `Calculate Meta signature` | New or existing **Crypto** credential containing the correct Meta **App Secret** in **Hmac Secret** |
-| `Calculate expected verify token` | The **same Crypto credential** |
-| `Get Meta verification token` | The **same Crypto credential** |
+| `Calculate Meta signature` | Paste the existing Meta **App Secret** privately into the node's **Secret** field |
+| `Calculate expected verify token` | Paste the **same Meta App Secret** into **Secret** |
+| `Get Meta verification token` | Paste the **same Meta App Secret** into **Secret** |
 | Both Meta webhook triggers | **None**; Meta signatures and the verification token are checked by subsequent nodes |
 
-Create a saved Crypto credential named, for example, **SRV Meta App Signature**. Fill **Hmac Secret** with the existing Meta App Secret. Leave unrelated Crypto fields empty. Select it on all three Crypto nodes. These nodes require **Crypto v2**. If the import shows an unsupported node/version, keep the live callback unchanged and provide your n8n version before proceeding; do not upgrade a working shared instance just to activate this import.
+The current export uses **built-in Crypto v1** to support installations that show “Install this node” for Crypto v2. No custom node, Crypto credential or n8n upgrade is needed for this fix. In each of the three Crypto nodes, keep **Action = Hmac**, **Type = SHA256**, **Encoding = HEX**, and enter the same existing Meta App Secret in **Secret**. Preserve the other prefilled fields: `Calculate Meta signature` uses the raw binary `data`, while the other two nodes use the fixed verification label.
+
+The older Crypto node stores Secret as a workflow parameter, not a separate saved credential. Its password masking does not remove it from downloaded workflow JSON. Enter it only inside your private n8n editor, keep workflow access restricted, and remove all three Secret values before sharing any configured export or adding it to GitHub. The supplied JSON intentionally leaves those required fields empty. A previously created Crypto credential can remain saved, but this compatible workflow does not use it.
+
+If you already imported the earlier v2 file, keep that new router inactive, download the corrected file and import it as a replacement/new inactive workflow. Re-enter only the router's three configuration values, Reception app secret credential selection and the three Crypto Secret fields. Keep one router active at most, since both copies use the same new webhook path. Existing CSAT and visitor workflows 01/02 do not need to be re-imported. If the corrected nodes are still unsupported, provide your n8n version before changing Meta's callback.
 
 Find the existing App Secret at [Meta for Developers -> My Apps](https://developers.facebook.com/apps/), select the **same Meta app whose WhatsApp callback currently points to CSAT**, then **App settings -> Basic -> App Secret -> Show**. Copy the existing value privately; do not reset it. See [n8n's Meta credential instructions](https://docs.n8n.io/integrations/builtin/credentials/whatsapp/).
 
 These values have different purposes:
 
 - **Meta access token:** existing Meta Header Auth in the sending workflows; authorizes Graph API sends.
-- **Meta App Secret:** saved Crypto Hmac Secret in Workflow 03; verifies Meta's `x-hub-signature-256` against the original raw request bytes.
+- **Meta App Secret:** private Secret field in the three Crypto v1 nodes in Workflow 03; verifies Meta's `x-hub-signature-256` against the original raw request bytes.
 - **Reception app secret:** authorizes internal visitor workflow/app calls.
 - **Meta verify token:** generated in the next step; verifies the callback registration challenge. It is not the App Secret or access token.
 
-None of these private credential values belong in the JSON export, GitHub, chat or browser app. No additional Vercel environment variable is required for Workflow 03.
+The supplied JSON contains no private values. Once you enter Crypto v1 Secret values, a downloaded workflow JSON will include them: remove those values before sharing or committing any export. Keep all secrets out of chat, GitHub and the browser app. No additional Vercel environment variable is required for Workflow 03.
 
 ## 3. Obtain the new callback verification token
 
-1. With the Crypto credential selected, run the **Prepare callback token** manual trigger.
+1. After filling the same Secret value in all three Crypto nodes, run the **Prepare callback token** manual trigger.
 2. Open **Get Meta verification token** -> Output.
 3. Copy the `metaVerifyToken` value privately for the Meta callback's **Verify token** field.
 
-The token is an HMAC of a fixed label using the saved App Secret. The GET verification path derives the same value with the same credential, so no secret needs to be entered in a Code node. Changing the App Secret changes this token too. Do not use the App Secret itself as the Verify token.
+The token is an HMAC of a fixed label using the App Secret. The GET verification path derives the same value using its own Crypto Secret field, so those Secret values must match exactly. No secret needs to be entered in a Code node. Changing the App Secret changes this token too. Do not use the App Secret itself as the Verify token.
 
 ## 4. Test and review before the callback switch
 
 Keep the live Meta callback on the original CSAT workflow during setup. Complete these checks with controlled contacts:
 
-1. Confirm the imported Crypto nodes work and the verification-token output is present.
+1. Confirm all three imported Crypto nodes are recognized, their Secret fields are filled correctly, and the verification-token output is present.
 2. Confirm Workflow 01 sends a host approval message and Workflow 02 accepts the correct signed visitor button message through its Production webhook with Reception app secret. Check the resulting app audit and WhatsApp confirmation/rejection link, not just the HTTP response.
 3. Confirm the configured CSAT Production URL is the same URL currently receiving Meta traffic and the original CSAT workflow still handles a controlled feedback/birthday reply.
 4. Test Workflow 03 using signed sample callback events on its n8n Test URL or a separate test environment. An unsigned manual POST must be rejected; a valid signature over one raw body must not validate a changed body. Check routing of visitor buttons, CSAT text, CSAT/birthday buttons, mixed batches and status receipts. The included automated tests use fictional data and simulated native Crypto output; they do not exercise your installed n8n, saved credentials or live callbacks.

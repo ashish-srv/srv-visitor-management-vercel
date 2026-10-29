@@ -101,15 +101,33 @@ test('a destination failure is recorded without dropping other messages, and cau
  assert.equal(c['All destinations accepted'].main[1][0].node,'Report forwarding failure');
 });
 
-test('router keeps Meta signature secrets in native Crypto credentials and only adds Reception auth to visitor forwarding',()=>{
+test('router uses compatible built-in Crypto v1 with empty required Secret fields and Reception auth only on visitor forwarding',()=>{
  assert.equal(workflow.active,false);assert.equal(get('Meta incoming messages').parameters.options.rawBody,true);
  for(const name of ['Calculate Meta signature','Calculate expected verify token','Get Meta verification token']){
-  const node=get(name);assert.equal(node.type,'n8n-nodes-base.crypto');assert.equal(node.typeVersion,2);assert.equal(node.parameters.secret,undefined);assert.equal(node.parameters.action,'hmac');assert.equal(node.parameters.type,'SHA256');assert.equal(node.credentials,undefined);
+  const node=get(name);assert.equal(node.type,'n8n-nodes-base.crypto');assert.equal(node.typeVersion,1);assert.equal(node.parameters.secret,'');assert.equal(node.parameters.action,'hmac');assert.equal(node.parameters.type,'SHA256');assert.equal(node.credentials,undefined);
  }
  assert.equal(get('Forward visitor button').parameters.genericAuthType,'httpHeaderAuth');assert.equal(get('Forward CSAT event').parameters.authentication,'none');
  for(const name of ['Forward visitor button','Forward CSAT event']){assert.equal(get(name).parameters.options.redirect.redirect.followRedirects,false);assert.equal(get(name).retryOnFail,false);assert.equal(get(name).onError,'continueRegularOutput');}
  assert.equal(get('Meta incoming messages').parameters.path,get('Meta verification request').parameters.path);assert.notEqual(get('Meta incoming messages').parameters.path,'csat-whatsapp-inbound');
  assert.equal(get('Return Meta challenge').parameters.respondWith,'text');assert.equal(get('Return Meta challenge').parameters.options.responseHeaders.entries[0].value,'text/plain; charset=utf-8');
+});
+
+test('legacy Crypto parameters produce the signed Meta callback and the same token on both verification branches',async()=>{
+ // Simulate the built-in v1 HMAC operation with its exported parameter names,
+ // using a real signed callback fixture rather than requiring a live n8n instance.
+ const raw=Buffer.from(JSON.stringify(envelope([buttonMessage()])));
+ const executeCrypto=(name,input)=>{
+  const p=get(name).parameters,secret=metaSecret;
+  assert.equal(p.encoding,'hex');assert.equal(p.type,'SHA256');
+  const value=p.binaryData?raw:p.value;
+  if(p.binaryData)assert.equal(p.binaryPropertyName,'data');
+  return{...input,[p.dataPropertyName]:createHmac(p.type.toLowerCase(),secret).update(value).digest(p.encoding)};
+ };
+ const calculated=executeCrypto('Calculate Meta signature',{headers:{'x-hub-signature-256':'sha256='+hmac(raw)}});
+ const event=(await run('Read verified Meta event',[{json:calculated}],{getBinaryDataBuffer:async()=>raw}))[0].json;assert.equal(event.verified,true);
+ const token=executeCrypto('Get Meta verification token',{}).metaVerifyToken;
+ const expected=executeCrypto('Calculate expected verify token',{query:{'hub.mode':'subscribe','hub.verify_token':token,'hub.challenge':'123456'}});
+ const challenge=(await run('Check Meta verification',[{json:expected}])).json;assert.equal(challenge.valid,true);assert.equal(challenge.challenge,'123456');assert(!JSON.stringify(calculated).includes(metaSecret));assert(!JSON.stringify(expected).includes(metaSecret));
 });
 
 test('visitor app verifies the action signature and intended host phone after routing, while CSAT receives no visitor actions',async()=>{
