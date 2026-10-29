@@ -139,6 +139,7 @@ export function createApi(store, env = process.env, dependencies = {}) {
         const current=await session(request,env,store,method !== 'GET'),actor=current.user.email||current.user.name;
         if(!hasPermission(current.user,routePermission(path)))fail(403,'Your role does not have permission for this action.');
         if(path==='/api/admin/users'&&method==='GET')return json(await store.appUsers());
+        if(path==='/api/admin/users/people'&&method==='GET')return json(await store.appUserPeople());
         if(path==='/api/admin/users'&&method==='PUT')return json(await store.saveAppUser(await parse(request),current.user));
         if (path === '/api/admin/stats' && method === 'GET') return json(await store.stats());
         if (path === '/api/admin/setup' && method === 'GET') return json(setupStatus(env));

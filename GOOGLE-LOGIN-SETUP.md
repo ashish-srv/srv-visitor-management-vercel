@@ -36,6 +36,8 @@ The existing `SESSION_SECRET` must remain stable. Never add a `VITE_` prefix to 
 4. Redeploy after adding the Google variables. Test **Continue with Google** using that approved account.
 5. Add other Admins and Application Users. Google Workspace membership alone does not grant access: an active approved user record is also required.
 
+To reuse a host or fixed recipient, open **Manage → Application Users → Add existing host / fixed recipient**. Search and select the person, review their saved name/email, choose a role and permissions, then **Save user access**. The default role is Application User with read-only visitor history. Missing emails must be added in **People & recipients** first. People already added as application users are marked in the selector; use **Edit access** on their existing account to change permissions or reactivate it. This copies their saved identity when access is granted; later contact edits and application access are managed separately. Creation records the source person in the application-user audit entry. No new SQL migration, OAuth settings or environment variables are required for this option.
+
 ## Roles
 
 | Role | Access |

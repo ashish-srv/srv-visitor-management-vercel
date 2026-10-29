@@ -7,13 +7,21 @@ const migrationError=e=>{if(e.code==='42P01')fail(503,'Run db/004-google-users.s
 export function makeUserStore(db){
  return {
   async appUsers(){try{return(await db.query(`SELECT ${columns} FROM app_users ORDER BY email`)).rows.map(r=>({...r,permissions:permissionsFor(r.role,r.permissions)}));}catch(e){migrationError(e);}},
+  async appUserPeople(){
+   try{return(await db.query(`SELECT p.id,p.name,p.designation,p.department,p.email,p.is_poc,p.is_fixed,p.active,u.id AS application_user_id FROM people p LEFT JOIN app_users u ON u.email=lower(btrim(p.email)) WHERE p.is_poc OR p.is_fixed ORDER BY p.name,p.email,p.id`)).rows;}catch(e){migrationError(e);}
+  },
   async saveAppUser(input,actor){
    if(actor.role!=='super_admin')fail(403,'Only Super Admin can manage users and permissions.');
-   const id=input.id||randomUUID(),address=email(input.email),name=text(input.name||'',100),role=input.role;
-   if(!isUuid(id)||!address||!Object.hasOwn(roleLabels,role))fail(400,'Enter a valid name/email and role.');
+   const id=input.id||randomUUID(),sourceId=input.personId,role=input.role;
+   if(!isUuid(id)||!Object.hasOwn(roleLabels,role))fail(400,'Enter a valid name/email and role.');
+   if(sourceId!==undefined&&(!isUuid(sourceId)||input.id))fail(400,'Select an existing host or fixed recipient to add as a new application user.');
    const permissions=permissionsFor(role,input.permissions),active=input.active!==false;
    try{return await db.transaction(async client=>{
     await client.query('SELECT id FROM settings WHERE id=true FOR UPDATE');
+    const source=sourceId?(await client.query('SELECT id,name,email FROM people WHERE id=$1 AND (is_poc OR is_fixed) FOR SHARE',[sourceId])).rows[0]:null;
+    if(sourceId&&!source)fail(404,'This host or fixed recipient no longer exists. Refresh the list.');
+    const address=email(source?source.email:input.email),name=text(source?source.name:input.name||'',100);
+    if(!address)fail(400,source?'Add an email to this person in People & recipients before granting application access.':'Enter a valid name/email and role.');
     const previous=(await client.query('SELECT * FROM app_users WHERE id=$1',[id])).rows[0];
     if(previous&&previous.email!==address)fail(400,'The Google email of an existing user cannot be changed. Deactivate it and add the new email separately.');
     if(previous?.active&&previous.role==='super_admin'&&(!active||role!=='super_admin')){
@@ -21,7 +29,7 @@ export function makeUserStore(db){
      if(!other)fail(409,'Keep at least one active Google Super Admin. Add another before changing this account.');
     }
     const row=(await client.query(`INSERT INTO app_users(id,email,name,role,permissions,active) VALUES($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT(id) DO UPDATE SET name=excluded.name,role=excluded.role,permissions=excluded.permissions,active=excluded.active,updated_at=now() RETURNING ${columns}`,[id,address,name,role,JSON.stringify(permissions),active])).rows[0];
-    await client.query("INSERT INTO audit(id,actor,action,channel,detail) VALUES($1,$2,'application_user_saved','app',$3::jsonb)",[randomUUID(),actor.email||actor.name,JSON.stringify({userId:id,email:address,role,active,permissions,previousRole:previous?.role})]);
+    await client.query("INSERT INTO audit(id,actor,action,channel,detail) VALUES($1,$2,'application_user_saved','app',$3::jsonb)",[randomUUID(),actor.email||actor.name,JSON.stringify({userId:id,email:address,role,active,permissions,previousRole:previous?.role,...(source?{sourcePersonId:source.id}:{})})]);
     return {...row,permissions:permissionsFor(row.role,row.permissions)};
    });}catch(e){if(e.code==='23505')fail(409,'That email already has an application user account. Edit the existing account.');migrationError(e);}
   },
