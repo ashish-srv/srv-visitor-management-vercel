@@ -73,6 +73,27 @@ Keep the live Meta callback on the original CSAT workflow during setup. Complete
 
 Only after these checks and explicit approval should the live callback be switched. Publishing Workflow 03 alone does not change Meta or route its traffic.
 
+### Windows checks without moving the Meta callback
+
+After the GET challenge test displays `12345`, the included PowerShell helper can check the POST path and both handoffs. Keep Workflow 03 published and the existing Meta callback unchanged. Run locally:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "D:\All Projects\Reception Management System\SRV-visitor-vercel\scripts\test-shared-whatsapp.ps1"
+```
+
+It prompts for Workflow 03's **Meta incoming messages Production URL** (no query parameters), the shared **Phone Number ID**, and the **Meta App Secret** as a hidden SecureString. The App Secret is used to sign the exact UTF-8 request bytes locally; it is not sent to the endpoint or written to a file. The execution-policy option applies to that child PowerShell process only.
+
+The helper sends four synthetic checks, stopping on the first unexpected response:
+
+1. Validly signed status receipt -> HTTP 200, `processed:0`.
+2. Invalid signature -> HTTP 401, no forwarding.
+3. Unsupported message with no feedback text and an all-zero fictional sender -> CSAT receiving workflow's **Respond Ignored** branch, HTTP 200, `processed:1`.
+4. Visitor button with an intentionally invalid visitor action signature, no visible button text, and the same fictional sender -> Visitor Workflow 02. The app must reject it with HTTP 403 before any visit lookup or decision. Workflow 03's handoff response is HTTP 200, `processed:1` because Workflow 02 acknowledges immediately.
+
+Inspect the n8n executions too: the CSAT engine and WhatsApp-send node must not run for the unsupported probe; Visitor Workflow 02 must show the expected HTTP 403 from **Record visitor response** and skip **Send in-session response**. This tests signature/routing infrastructure without submitting feedback or approving a real visit. It does not replace controlled real-contact tests of approval, rejection, feedback and birthday replies around the later approved callback switch. If any branch or response differs, keep the current Meta callback and inspect configuration/executions first. Do not share the App Secret, verification token or unsanitized execution exports.
+
+For a purely offline check of the helper, append `-SelfTest`. It validates a standard HMAC test vector and synthetic fixture/URL constraints without making HTTP requests.
+
 ## 5. Approved callback switch
 
 1. Publish Workflow 03 after its nodes and credentials have been validated.

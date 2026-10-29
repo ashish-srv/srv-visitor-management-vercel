@@ -1,5 +1,5 @@
 // These functions are embedded verbatim in the n8n Code nodes and exercised by tests.
-// Meta's raw-body HMAC is calculated by the native Crypto node with a saved credential.
+// Meta's raw-body HMAC is calculated by the native Crypto node with its private Secret.
 export const verificationLabel = 'srv-shared-whatsapp-webhook-verification-v1';
 
 export async function verifyMetaEvent(item, readRaw) {
