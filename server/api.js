@@ -177,13 +177,16 @@ export function createApi(store, env = process.env, dependencies = {}) {
         if (path === '/api/admin/retry' && method === 'POST') { const body = await parse(request); if (!isUuid(body.id)) fail(400,'Invalid job.'); const result = await store.retryJob(body.id,actor); await dispatch(env); return json(result); }
         if (path === '/api/admin/cleanup/preview' && method === 'POST') {
           const preview = await store.previewCleanup(await parse(request));
-          return json({count:preview.count,token:sign({purpose:'cleanup',...preview,exp:Date.now()+600000},env.SESSION_SECRET)});
+          return json({count:preview.count,counts:preview.counts,rows:preview.rows,token:sign({purpose:'cleanup',count:preview.count,filters:preview.filters,hash:preview.hash,exp:Date.now()+600000},env.SESSION_SECRET)});
         }
         if (path === '/api/admin/cleanup' && method === 'POST') {
-          const body = await parse(request);
+          const body = await parse(request,300000);
           await store.rateLimit('cleanup:' + ipKey(request,env.SESSION_SECRET),10,900);
           if (body.confirmation !== 'DELETE' || !managePasswordMatches(text(body.password,200),env,current.user)) fail(403,'Type DELETE and enter the correct management confirmation password.');
-          return json(await store.cleanup(verify(body.token,env.SESSION_SECRET,'cleanup'),actor));
+          let preview;
+          try{preview=verify(body.token,env.SESSION_SECRET,'cleanup');}
+          catch(error){if(error.status===401)fail(409,'This deletion preview is invalid or has expired. Preview matching visits again.');throw error;}
+          return json(await store.cleanup(preview,body.selectedIds,actor));
         }
         if (path === '/api/admin/export' && method === 'GET') {
           const {rows} = await store.list(Object.fromEntries(url.searchParams),1,true);

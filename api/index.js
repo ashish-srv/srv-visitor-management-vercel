@@ -9,7 +9,7 @@ export default async function handler(req,res) {
     const headers = new Headers();
     for (const [key,value] of Object.entries(req.headers)) if (value !== undefined) headers.set(key,Array.isArray(value)?value.join(','):value);
     const chunks = []; let length=0;
-    const bodyLimit=url.pathname.startsWith('/api/admin/hosts/import')?3000000:url.pathname==='/api/admin/people/photo'?800000:100000;
+    const bodyLimit=url.pathname.startsWith('/api/admin/hosts/import')?3000000:url.pathname==='/api/admin/people/photo'?800000:url.pathname==='/api/admin/cleanup'?300000:100000;
     if (!['GET','HEAD'].includes(req.method)) {
       if(req.body !== undefined) chunks.push(Buffer.isBuffer(req.body)?req.body:Buffer.from(typeof req.body==='string'?req.body:JSON.stringify(req.body)));
       else for await (const chunk of req) { length += Buffer.byteLength(chunk); if (length>bodyLimit) {res.statusCode=413;res.end('Request too large');return;} chunks.push(Buffer.from(chunk)); }

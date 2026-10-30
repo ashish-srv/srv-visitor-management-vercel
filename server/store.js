@@ -1,5 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { defaults, fail, requestHash, approverGroups, decisionState, actionAccess, filters, hostLabel } from './domain.js';
+import { defaults, fail, requestHash, approverGroups, decisionState, actionAccess, filters, hostLabel, isUuid } from './domain.js';
 import {prepareHostRows,validatePreparedRows,importBaseline,importDigest} from './host-import.js';
 import { makeJobs } from './messages.js';
 import {setupStatus} from './setup.js';
@@ -35,7 +35,7 @@ export function makeStore(db, env) {
   }
   async function cleanupRows(client, f, lock = false) {
     const clause = whereFilters(f);
-    return (await client.query(`SELECT id FROM visits WHERE ${clause.sql} AND is_final=true ORDER BY id LIMIT 5001 ${lock ? 'FOR UPDATE' : ''}`, clause.params)).rows.map(r => r.id);
+    return (await client.query(`SELECT id,status,reference,visitor_name,created_at FROM visits WHERE ${clause.sql} ORDER BY created_at,id LIMIT 5001 ${lock ? 'FOR UPDATE' : ''}`, clause.params)).rows;
   }
   return {
     settings,
@@ -235,17 +235,27 @@ export function makeStore(db, env) {
     async previewCleanup(raw) {
       const f = filters(raw);
       if (!f.from || !f.to) fail(400,'Select both dates for cleanup.');
-      const ids = await cleanupRows(db,f);
+      const matches = await cleanupRows(db,f), ids=matches.map(row=>row.id);
       if (ids.length > 5000) fail(400,'Choose a smaller range: at most 5,000 visits can be deleted at once.');
-      return { count: ids.length, filters: f, hash: digest(ids) };
+      const counts={pending:0,approved:0,rejected:0};
+      for(const row of matches)counts[row.status]++;
+      return { count: ids.length, counts, rows: matches, filters: f, hash: digest(ids) };
     },
-    async cleanup(preview,actor='Administrator') {
+    async cleanup(preview,selectedIds,actor='Administrator') {
+      if(!Array.isArray(selectedIds)||!selectedIds.length||selectedIds.length>5000||selectedIds.some(id=>!isUuid(id)))fail(400,'Select at least one valid visit from the preview, up to 5,000 at a time.');
       return db.transaction(async client => {
-        const ids = await cleanupRows(client,preview.filters,true);
-        if (ids.length !== preview.count || digest(ids) !== preview.hash) fail(409,'Matching visits changed. Preview the deletion again.');
+        const matches = await cleanupRows(client,preview.filters,true), matchingIds=matches.map(row=>row.id);
+        if (matchingIds.length !== preview.count || digest(matchingIds) !== preview.hash) fail(409,'Matching visits changed. Preview the deletion again.');
+        const selected=new Set(selectedIds),matched=new Set(matchingIds);
+        if([...selected].some(id=>!matched.has(id)))fail(400,'Select visits from this deletion preview only.');
+        const chosen=matches.filter(row=>selected.has(row.id)),ids=chosen.map(row=>row.id);
+        // Apply the same ten-minute worker lease expiry used by claimJobs, so an
+        // abandoned notification cannot block deletion indefinitely.
+        if(ids.length)await client.query("UPDATE jobs SET status='unknown',error='Worker did not report a result. Check the provider before retrying.',updated_at=now() WHERE id IN(SELECT id FROM jobs WHERE visit_id=ANY($1::uuid[]) AND status='processing' AND claimed_at<now()-interval '10 minutes' FOR UPDATE SKIP LOCKED)",[ids]);
         if (ids.length && first(await client.query("SELECT id FROM jobs WHERE visit_id=ANY($1::uuid[]) AND status='processing' LIMIT 1",[ids]))) fail(409,'Notifications are currently sending for this range. Wait until they finish, then preview again.');
+        const counts={pending:0,approved:0,rejected:0};for(const row of chosen)counts[row.status]++;
         await client.query('DELETE FROM visits WHERE id=ANY($1::uuid[])',[ids]);
-        await audit(client,null,actor,'history_deleted','app',{ count: ids.length, from: preview.filters.from, to: preview.filters.to });
+        await audit(client,null,actor,'history_deleted','app',{ count: ids.length, counts, from: preview.filters.from, to: preview.filters.to });
         return { deleted: ids.length };
       });
     }
