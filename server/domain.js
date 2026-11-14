@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+export const offices = ['Pune','Kolkata','Delhi'];
+export const hostAtOffice=(person,office)=>!person.offices?.length||person.offices.includes(office);
 export const defaults = {
   officeName: 'SRV Media', enabled: false,
   senderName: 'SRV Media · Visitor Centre', senderEmail: '', replyToEmail: '',
@@ -10,7 +12,7 @@ export const defaults = {
   requestTemplate: 'reception_visitor_approval',
   arrivalTemplate: 'reception_visitor_arrival',
   approvedTemplate: 'reception_visit_approved', rejectedTemplate: 'reception_visit_rejected',
-  welcomeTemplate: 'reception_visitor_welcome', approvalHours: 24
+  welcomeTemplate: 'reception_visitor_welcome', approvalHours: 24, selfiesRequired:false
 };
 export class AppError extends Error { constructor(status, message) { super(message); this.status = status; } }
 export const fail = (status, message) => { throw new AppError(status, message); };
@@ -35,7 +37,8 @@ export function photoUrl(value){
   return result;
 }
 export function personInput(body) {
-  const result = { id: body.id || randomUUID(), name: text(body.name, 100), designation:text(body.designation||'',100), department: text(body.department || '', 100), photo_url:photoUrl(body.photo_url), email: email(body.email), phone: phone(body.phone), is_poc: body.is_poc === true, is_fixed: body.is_fixed === true, active: body.active !== false };
+  const result = { id: body.id || randomUUID(), name: text(body.name, 100), designation:text(body.designation||'',100), department: text(body.department || '', 100), photo_url:photoUrl(body.photo_url), offices:Array.isArray(body.offices)?[...new Set(body.offices)]:[], email: email(body.email), phone: phone(body.phone), is_poc: body.is_poc === true, is_fixed: body.is_fixed === true, active: body.active !== false };
+  if(result.offices.some(value=>!offices.includes(value)))fail(400,'Select a valid office location.');
   if (!result.name) fail(400, 'A person needs a name.');
   if (!isUuid(result.id)) fail(400, 'Invalid person ID.');
   if (!result.is_poc && !result.is_fixed) fail(400, 'Choose POC, fixed recipient, or both.');
@@ -52,7 +55,19 @@ export function visitInput(body) {
   if (!pocIds.length && !other) fail(400, 'Select a person to meet or enter their name.');
   if (!isUuid(body.requestKey)) fail(400, 'Reload the form and try again.');
   if (body.website) fail(400, 'Unable to accept this submission.');
-  return { name, email: visitorEmail, phone: visitorPhone, purpose, other, pocIds, requestKey: body.requestKey, whatsappConsent: body.whatsappConsent === true };
+  const office = body.office || 'Pune';
+  if(!offices.includes(office))fail(400,'Choose Pune, Kolkata or Delhi.');
+  const registrationType=body.registrationType||'individual';
+  if(!['individual','group'].includes(registrationType))fail(400,'Choose Individual or Group registration.');
+  const raw=Array.isArray(body.members)?body.members:[];
+  if(raw.length>19||registrationType==='individual'&&raw.length||registrationType==='group'&&!raw.length)fail(400,'A group needs 2–20 visitors, including the lead.');
+  const members=raw.map(m=>({id:m.id,name:text(m.name,100)}));
+  if(members.some(m=>!isUuid(m.id)||!m.name)||new Set(members.map(m=>m.id)).size!==members.length||members.some(m=>m.id===body.requestKey))fail(400,'Enter each companion name with a unique member ID.');
+  return { name, email: visitorEmail, phone: visitorPhone, purpose, other, pocIds, requestKey: body.requestKey, whatsappConsent: body.whatsappConsent === true,
+    office,company:text(body.company||'',150),designation:text(body.designation||'',100),registrationType,members,
+    privacyConsent:body.privacyConsent===true,verificationProof:text(body.verificationProof||'',3000),unverifiedReason:text(body.unverifiedReason||'',300),
+    photoIds:Array.isArray(body.photoIds)?body.photoIds:[] };
+
 }
 export const requestHash = input => createHash('sha256').update(JSON.stringify({ ...input, pocIds: [...input.pocIds].sort() })).digest('hex');
 
@@ -94,7 +109,7 @@ export function actionAccess(visit, approval) {
 export function settingsInput(body) {
   const value = { ...defaults };
   for (const key of ['officeName', 'senderName', 'welcomeText', 'wifiName', 'wifiPassword', 'requestTemplate', 'arrivalTemplate', 'approvedTemplate', 'rejectedTemplate', 'welcomeTemplate', 'templateLanguage', 'phoneNumberId', 'graphVersion']) value[key] = text(body[key] ?? value[key], key === 'welcomeText' ? 3000 : 200);
-  for (const key of ['enabled', 'emailEnabled', 'whatsappEnabled', 'welcomeEnabled']) value[key] = body[key] === true;
+  for (const key of ['enabled', 'emailEnabled', 'whatsappEnabled', 'welcomeEnabled', 'selfiesRequired']) value[key] = body[key] === true;
   value.senderEmail = email(body.senderEmail); value.replyToEmail = email(body.replyToEmail);
   value.approvalHours = Number(body.approvalHours || 24);
   if (!Number.isInteger(value.approvalHours) || value.approvalHours < 1 || value.approvalHours > 72) fail(400, 'Approval links must expire within 1–72 hours.');
@@ -116,8 +131,10 @@ export function filters(input) {
     if(!Array.isArray(values)||values.length>max||values.some(v=>typeof v!=='string'||!v.trim()||v.length>250))fail(400,`Invalid ${label} filter.`);
     return [...new Set(values.map(v=>v.trim()))];
   };
+  const locations=list(input.offices,'office',3),attendance=list(input.attendance,'attendance',2);
+  if(locations.some(v=>!offices.includes(v))||attendance.some(v=>!['onsite','out'].includes(v)))fail(400,'Invalid office or attendance filter.');
   const statuses=list(input.statuses??(input.status?[input.status]:[]),'status',3),hosts=list(input.hosts,'host',20);
-  const result = { from: input.from || '', to: input.to || '', statuses,hosts,search: String(input.search || '').slice(0, 100), poc: String(input.poc || '').slice(0, 100) };
+  const result = { from: input.from || '', to: input.to || '', statuses,hosts,offices:locations,attendance,search: String(input.search || '').slice(0, 100), poc: String(input.poc || '').slice(0, 100) };
   for (const key of ['from','to']) if (result[key] && (!/^\d{4}-\d{2}-\d{2}$/.test(result[key]) || !Number.isFinite(Date.parse(result[key])) || new Date(result[key]).toISOString().slice(0,10)!==result[key])) fail(400, 'Use valid dates.');
   if (result.from && result.to && result.from > result.to) fail(400, 'Start date must be on or before end date.');
   if (statuses.some(value=>!['pending','approved','rejected'].includes(value))) fail(400, 'Invalid status filter.');

@@ -1,17 +1,21 @@
-import { randomUUID, createHash } from 'node:crypto';
-import { defaults, fail, requestHash, approverGroups, decisionState, actionAccess, filters, hostLabel, isUuid } from './domain.js';
+import { randomUUID } from 'node:crypto';
+import { defaults, fail, requestHash, approverGroups, decisionState, actionAccess, filters, hostLabel, hostAtOffice } from './domain.js';
 import {prepareHostRows,validatePreparedRows,importBaseline,importDigest} from './host-import.js';
 import { makeJobs } from './messages.js';
 import {setupStatus} from './setup.js';
+import {createGoogleStorage} from './google-storage.js';
+import {makePhoneStore} from './phone-verification.js';
+import {registerMembers,makeOperationsStore,mirrorVisit,checkoutLink} from './operations.js';
 import {makeUserStore} from './users.js';
 
-const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const json = value => JSON.stringify(value);
 const first = result => result.rows[0];
-const visitColumns = 'id,reference,created_at,visitor_name,email,phone,purpose,requested_names,whatsapp_consent,status,finalized_at,finalized_by,is_final,decision_source,host_responded,decision_version';
+const visitColumns = 'id,reference,created_at,visitor_name,email,phone,purpose,requested_names,whatsapp_consent,status,finalized_at,finalized_by,is_final,decision_source,host_responded,decision_version,office_location,company,designation,registration_type,group_size,verification_status,privacy_consent,registered_by,phone_verified_at';
 function whereFilters(f, offset = 0) {
   const params = [], clauses = [];
   const add = (sql, value) => { params.push(value); clauses.push(sql.replace('?', '$' + (params.length + offset))); };
+  if(f.offices?.length)add('office_location=ANY(?::text[])',f.offices);
+  if(f.attendance?.length===1)add("EXISTS(SELECT 1 FROM visit_members m WHERE m.visit_id=visits.id AND m.checked_out_at IS NULL)=?",f.attendance[0]==='onsite');
   if (f.from) add("created_at >= (?::date::timestamp AT TIME ZONE 'Asia/Kolkata')", f.from);
   if (f.to) add("created_at < ((?::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata')", f.to);
   if (f.statuses.length) add('status=ANY(?::text[])', f.statuses);
@@ -23,7 +27,7 @@ function whereFilters(f, offset = 0) {
 
 export function makeStore(db, env) {
   const query = (sql, params) => db.query(sql, params);
-  const writePerson=(client,p)=>client.query(`INSERT INTO people(id,name,designation,department,email,phone,photo_url,is_poc,is_fixed,active) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(id) DO UPDATE SET name=excluded.name,designation=excluded.designation,department=excluded.department,email=excluded.email,phone=excluded.phone,photo_url=excluded.photo_url,is_poc=excluded.is_poc,is_fixed=excluded.is_fixed,active=excluded.active`,[p.id,p.name,p.designation,p.department,p.email,p.phone,p.photo_url,p.is_poc,p.is_fixed,p.active]);
+  const writePerson=(client,p)=>client.query(`INSERT INTO people(id,name,designation,department,email,phone,photo_url,is_poc,is_fixed,active,offices) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO UPDATE SET name=excluded.name,designation=excluded.designation,department=excluded.department,email=excluded.email,phone=excluded.phone,photo_url=excluded.photo_url,is_poc=excluded.is_poc,is_fixed=excluded.is_fixed,active=excluded.active,offices=excluded.offices`,[p.id,p.name,p.designation,p.department,p.email,p.phone,p.photo_url,p.is_poc,p.is_fixed,p.active,p.offices||[]]);
   const audit = async (client, visitId, actor, action, channel, detail = {}) => client.query('INSERT INTO audit(id,visit_id,actor,action,channel,detail) VALUES($1,$2,$3,$4,$5,$6::jsonb)', [randomUUID(), visitId, actor, action, channel, json(detail)]);
   const queue = async (client, visit, approvals, settings, kind) => {
     for (const job of makeJobs(visit, approvals, settings, kind, env)) await client.query('INSERT INTO jobs(id,visit_id,dedupe_key,channel,kind,recipient,payload) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb) ON CONFLICT(dedupe_key) DO NOTHING', [job.id, job.visitId, job.dedupeKey, job.channel, job.kind, job.recipient, json(job.payload)]);
@@ -33,12 +37,11 @@ export function makeStore(db, env) {
     const issue=setupStatus(env).registrationIssues[0];if(issue)fail(503,issue.message);
     if (!people.some(p => p.active && p.is_fixed && ((s.emailEnabled && p.email) || (s.whatsappEnabled && p.phone)))) fail(400, 'Add at least one active fixed recipient reachable through an enabled channel.');
   }
-  async function cleanupRows(client, f, lock = false) {
-    const clause = whereFilters(f);
-    return (await client.query(`SELECT id,status,reference,visitor_name,created_at FROM visits WHERE ${clause.sql} ORDER BY created_at,id LIMIT 5001 ${lock ? 'FOR UPDATE' : ''}`, clause.params)).rows;
-  }
   return {
     settings,
+    googleStorage:createGoogleStorage(db,env),
+    ...makeOperationsStore(db,env,audit,queue),
+    ...makePhoneStore(db,env),
     ...makeUserStore(db),
     async whatsappContext(id) {
       const approval = first(await query('SELECT * FROM approvals WHERE id=$1',[id]));
@@ -110,7 +113,7 @@ export function makeStore(db, env) {
       });
       return p;
     },
-    async createVisit(input) {
+    async createVisit(input,context={}) {
       return db.transaction(async client => {
         // The transaction lock serializes duplicate submissions without creating duplicate jobs.
         await client.query('SELECT id FROM settings WHERE id=true FOR UPDATE');
@@ -122,14 +125,16 @@ export function makeStore(db, env) {
         const people = (await client.query('SELECT * FROM people WHERE active=true')).rows;
         await arrivalsReady(s, people);
         const selected = input.pocIds.map(id => people.find(p => p.id === id && p.is_poc));
+        if(selected.some(p=>p&&!hostAtOffice(p,input.office)))fail(400,'Select hosts from the office you are visiting.');
         if (selected.some(p => !p)) fail(409, 'The POC list changed. Reload the form and select again.');
         const groups = approverGroups(selected, people.filter(p => p.is_fixed));
-        const id = randomUUID(), reference = 'VIS-' + id.replaceAll('-','').slice(0,12).toUpperCase();
-        const visit = first(await client.query(`INSERT INTO visits(id,reference,request_key,request_hash,visitor_name,email,phone,purpose,requested_names,whatsapp_consent,settings_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb) RETURNING *`, [id,reference,input.requestKey,hash,input.name,input.email,input.phone,input.purpose,[...selected.map(hostLabel), ...(input.other ? [input.other] : [])],input.whatsappConsent,json(s)]));
+        const id = randomUUID(), reference = 'VIS-' + input.requestKey.replaceAll('-','').slice(0,12).toUpperCase();
+        const visit = first(await client.query(`INSERT INTO visits(id,reference,request_key,request_hash,visitor_name,email,phone,purpose,requested_names,whatsapp_consent,settings_snapshot,office_location,company,designation,registration_type,group_size,privacy_consent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14,$15,$16,$17) RETURNING *`, [id,reference,input.requestKey,hash,input.name,input.email,input.phone,input.purpose,[...selected.map(hostLabel), ...(input.other ? [input.other] : [])],input.whatsappConsent,json(s),input.office,input.company,input.designation,input.registrationType,1+input.members.length,input.privacyConsent]));
+        visit.verification_status=await registerMembers(client,visit,input,{...context,selfiesRequired:s.selfiesRequired},env)?'verified':'unverified';
         const expires = new Date(Date.now() + s.approvalHours * 3600000).toISOString();
         const approvals = [];
         for (const group of groups) approvals.push(first(await client.query('INSERT INTO approvals(id,visit_id,name,emails,phones,roles,token_expires_at) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *', [group.id,id,group.name,group.emails,group.phones,group.roles,expires])));
-        await audit(client,id,input.name,'visitor_checked_in','form',{ requestedNames: visit.requested_names, whatsappConsent: input.whatsappConsent });
+        await audit(client,id,input.name,'visitor_checked_in','form',{ requestedNames: visit.requested_names, whatsappConsent: input.whatsappConsent,privacyConsent:input.privacyConsent,office:input.office,people:1+input.members.length,verification:visit.verification_status,unverifiedReason:input.unverifiedReason,registeredBy:context.actor||'Guest' });
         await queue(client,visit,approvals,s,'arrival');
         if (s.welcomeEnabled) await queue(client,visit,approvals,s,'welcome');
         return { reference, status: 'pending' };
@@ -140,7 +145,7 @@ export function makeStore(db, env) {
       const approval = first(await query('SELECT * FROM approvals WHERE id=$1 AND visit_id=$2', [claim.approverId, claim.visitId]));
       if (!visit || !approval) fail(410, 'This request no longer exists.');
       const reasons = (await query("SELECT name,reason FROM approvals WHERE visit_id=$1 AND decision='reject' AND (('poc'=ANY(roles))=$2) ORDER BY decided_at",[visit.id,visit.decision_source==='host'])).rows;
-      return { visit, approval: { name: approval.name, roles:approval.roles, decision: approval.decision, reason: approval.reason, decided_at: approval.decided_at }, reasons, ...actionAccess(visit,approval) };
+      return { visit, approval: { name: approval.name, roles:approval.roles, decision: approval.decision, reason: approval.reason, decided_at: approval.decided_at }, reasons, checkoutUrl:approval.roles.includes('poc')?checkoutLink(approval,visit,env):'', ...actionAccess(visit,approval) };
     },
     async decide(claim, decision, reason, channel, senderPhone) {
       if (!['approve','reject'].includes(decision)) fail(400,'Choose approve or reject.');
@@ -163,12 +168,14 @@ export function makeStore(db, env) {
         const visibleChange=state.status!=='pending'&&(state.status!==visit.status||state.isFinal!==visit.is_final||state.source!==visit.decision_source);
         const actor=visibleChange||state.status==='pending'?approval.name:visit.finalized_by;
         const updated=first(await client.query('UPDATE visits SET status=$1,is_final=$2,decision_source=$3,host_responded=$4,decision_version=decision_version+1,finalized_at=CASE WHEN $1=\'pending\' THEN NULL WHEN $7::boolean THEN now() ELSE finalized_at END,finalized_by=$5 WHERE id=$6 RETURNING *',[state.status,state.isFinal,state.source,state.hostResponded,actor,visit.id,visibleChange]));
+        await mirrorVisit(client,visit.id);
         if(visibleChange){
           await audit(client,visit.id,approval.name,'visit_'+state.status,channel,{previousStatus:visit.status,previousSource:visit.decision_source,previousActor:visit.finalized_by,status:state.status,source:'host',isFinal:true});
           // Unsent stale outcomes must not be delivered after the higher-priority update.
           await client.query("UPDATE jobs SET status='cancelled',updated_at=now() WHERE visit_id=$1 AND kind='outcome' AND status IN('pending','failed')",[visit.id]);
           if(state.isFinal)await client.query("UPDATE jobs SET status='cancelled',updated_at=now() WHERE visit_id=$1 AND kind='arrival' AND status IN('pending','failed') AND payload->>'_approvalRequest'='true'",[visit.id]);
           await queue(client,updated,approvals,visit.settings_snapshot,'outcome');
+          if(state.status==='approved')await queue(client,updated,approvals,visit.settings_snapshot,'checkout_request');
         }
         return {status:state.status,isFinal:state.isFinal,source:state.source,finalizedBy:updated.finalized_by,finalizedAt:updated.finalized_at,message:state.isFinal?'Your host decision is recorded. The fixed recipients and visitor will receive the final update.':'Your response is recorded. Any selected host can approve; all selected hosts must reject.'};
       });
@@ -178,7 +185,7 @@ export function makeStore(db, env) {
       const total = Number(first(await query(`SELECT count(*) FROM visits WHERE ${clause.sql}`,clause.params)).count);
       if (all && total > 5000) fail(400,'More than 5,000 records match. Choose a narrower date range.');
       const offset = Math.max(0,Math.min(100000,Number(page) - 1 || 0)) * 50;
-      const rows = (await query(`SELECT ${visitColumns} FROM visits WHERE ${clause.sql} ORDER BY created_at DESC LIMIT ${all ? 5000 : 50} OFFSET ${all ? 0 : offset}`,clause.params)).rows;
+      const rows = (await query(`SELECT ${visitColumns},(SELECT count(*)::int FROM visit_members m WHERE m.visit_id=visits.id AND m.checked_out_at IS NULL) AS onsite_count FROM visits WHERE ${clause.sql} ORDER BY created_at DESC LIMIT ${all ? 5000 : 50} OFFSET ${all ? 0 : offset}`,clause.params)).rows;
       return { rows, total };
     },
     async detail(id) {
@@ -186,6 +193,7 @@ export function makeStore(db, env) {
       if (!visit) fail(404,'Visit not found.');
       return {
         visit,
+        members:(await query('SELECT id,name,is_lead,drive_file_id<>\'\' AS has_photo,checked_out_at,checkout_recorded_at,checked_out_by,checkout_channel FROM visit_members WHERE visit_id=$1 ORDER BY is_lead DESC,name',[id])).rows,
         approvals: (await query('SELECT id,name,emails,phones,roles,decision,reason,decided_at,channel,token_expires_at FROM approvals WHERE visit_id=$1 ORDER BY name',[id])).rows,
         audit: (await query('SELECT at,actor,action,channel,detail FROM audit WHERE visit_id=$1 ORDER BY at',[id])).rows,
         jobs: (await query('SELECT id,channel,kind,recipient,status,attempts,provider_id,error,updated_at FROM jobs WHERE visit_id=$1 ORDER BY updated_at',[id])).rows
@@ -197,8 +205,15 @@ export function makeStore(db, env) {
       if(rows.length>50000)fail(400,'More than 50,000 audit entries match. Choose a smaller reporting range.');
       return rows;
     },
-    async stats() {
-      return first(await query("SELECT count(*)::int AS total, count(*) FILTER(WHERE is_final=false)::int AS pending, count(*) FILTER(WHERE is_final=true AND status='approved')::int AS approved, count(*) FILTER(WHERE is_final=true AND status='rejected')::int AS rejected, count(*) FILTER(WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date=(now() AT TIME ZONE 'Asia/Kolkata')::date)::int AS today FROM visits"));
+    async stats(raw={}) {
+      const f=filters(raw),clause=whereFilters({...f,from:'',to:'',statuses:[],hosts:[],search:'',poc:'',attendance:[]});
+      return first(await query(`SELECT count(*)::int AS total, count(*) FILTER(WHERE NOT is_final)::int AS pending,
+       count(*) FILTER(WHERE status='approved')::int AS approved,count(*) FILTER(WHERE status='rejected')::int AS rejected,
+       coalesce(sum(group_size),0)::int AS total_people,
+       coalesce(sum(group_size) FILTER(WHERE date_trunc('year',created_at AT TIME ZONE 'Asia/Kolkata')=date_trunc('year',now() AT TIME ZONE 'Asia/Kolkata')),0)::int AS year_people,
+       coalesce(sum(group_size) FILTER(WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date=(now() AT TIME ZONE 'Asia/Kolkata')::date),0)::int AS today,
+       (SELECT count(*)::int FROM visit_members m JOIN visits v ON v.id=m.visit_id WHERE m.checked_out_at IS NULL AND ($1::text[]='{}'::text[] OR v.office_location=ANY($1::text[]))) AS onsite
+       FROM visits WHERE ${clause.sql.replaceAll('$1','$2')}`,[f.offices,...clause.params]));
     },
     async claimJobs() {
       return db.transaction(async client => {
@@ -207,6 +222,7 @@ export function makeStore(db, env) {
         const jobs = [];
         for (const row of selected) jobs.push(first(await client.query("UPDATE jobs SET status='processing',claim_token=$1,claimed_at=now(),attempts=attempts+1,updated_at=now() WHERE id=$2 RETURNING id,visit_id,kind,channel,recipient,payload,claim_token",[randomUUID(),row.id])));
         await client.query('DELETE FROM rate_limits WHERE expires_at<now()');
+        await client.query("DELETE FROM visitor_otp WHERE created_at<now()-interval '1 day'");
         return jobs;
       });
     },
@@ -232,32 +248,5 @@ export function makeStore(db, env) {
       await audit(db,row.visit_id,actor,'notification_retry_requested','app',{ jobId: id });
       return { queued: true };
     },
-    async previewCleanup(raw) {
-      const f = filters(raw);
-      if (!f.from || !f.to) fail(400,'Select both dates for cleanup.');
-      const matches = await cleanupRows(db,f), ids=matches.map(row=>row.id);
-      if (ids.length > 5000) fail(400,'Choose a smaller range: at most 5,000 visits can be deleted at once.');
-      const counts={pending:0,approved:0,rejected:0};
-      for(const row of matches)counts[row.status]++;
-      return { count: ids.length, counts, rows: matches, filters: f, hash: digest(ids) };
-    },
-    async cleanup(preview,selectedIds,actor='Administrator') {
-      if(!Array.isArray(selectedIds)||!selectedIds.length||selectedIds.length>5000||selectedIds.some(id=>!isUuid(id)))fail(400,'Select at least one valid visit from the preview, up to 5,000 at a time.');
-      return db.transaction(async client => {
-        const matches = await cleanupRows(client,preview.filters,true), matchingIds=matches.map(row=>row.id);
-        if (matchingIds.length !== preview.count || digest(matchingIds) !== preview.hash) fail(409,'Matching visits changed. Preview the deletion again.');
-        const selected=new Set(selectedIds),matched=new Set(matchingIds);
-        if([...selected].some(id=>!matched.has(id)))fail(400,'Select visits from this deletion preview only.');
-        const chosen=matches.filter(row=>selected.has(row.id)),ids=chosen.map(row=>row.id);
-        // Apply the same ten-minute worker lease expiry used by claimJobs, so an
-        // abandoned notification cannot block deletion indefinitely.
-        if(ids.length)await client.query("UPDATE jobs SET status='unknown',error='Worker did not report a result. Check the provider before retrying.',updated_at=now() WHERE id IN(SELECT id FROM jobs WHERE visit_id=ANY($1::uuid[]) AND status='processing' AND claimed_at<now()-interval '10 minutes' FOR UPDATE SKIP LOCKED)",[ids]);
-        if (ids.length && first(await client.query("SELECT id FROM jobs WHERE visit_id=ANY($1::uuid[]) AND status='processing' LIMIT 1",[ids]))) fail(409,'Notifications are currently sending for this range. Wait until they finish, then preview again.');
-        const counts={pending:0,approved:0,rejected:0};for(const row of chosen)counts[row.status]++;
-        await client.query('DELETE FROM visits WHERE id=ANY($1::uuid[])',[ids]);
-        await audit(client,null,actor,'history_deleted','app',{ count: ids.length, counts, from: preview.filters.from, to: preview.filters.to });
-        return { deleted: ids.length };
-      });
-    }
   };
 }

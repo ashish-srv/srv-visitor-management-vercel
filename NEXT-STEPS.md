@@ -1,3 +1,7 @@
+# Current app upgrade
+
+Follow [APP-UPGRADE-SETUP.md](APP-UPGRADE-SETUP.md) for the current application update. Keep OTP disabled until the later workflow phase. Existing workflow files are unchanged.
+
 # Start here
 
 1. Create a new **private GitHub repository**.

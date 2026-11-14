@@ -57,17 +57,3 @@ test('the last Google Super Admin is protected, read-only roles cannot gain writ
   const legacy='srv_admin='+sign({purpose:'admin',csrf:'test',exp:Date.now()+60000},env.SESSION_SECRET);assert.equal((await app(new Request(env.APP_URL+'/api/session',{headers:{cookie:legacy}}))).status,401);
  }finally{await f.close();}
 });
-
-test('delegated deletion requires its own confirmation password without sharing Super Admin recovery access',async()=>{
- const f=await fixture();try{
-  const admin=await f.store.saveAppUser({email:'cleanup@srvmedia.com',role:'admin',permissions:{delete_history:true}},recoveryUser());await f.store.authorizeGoogle({email:admin.email,sub:'cleanup-sub'});
-  const csrf='cleanup-csrf',cookie='srv_admin='+sign({purpose:'admin',provider:'google',userId:admin.id,sub:'cleanup-sub',hostedDomain:'srvmedia.com',csrf,exp:Date.now()+60000},env.SESSION_SECRET),headers={cookie,origin:env.APP_URL,'x-csrf-token':csrf};
-  await f.created();
-  const app=createApi(f.store,googleEnv),preview=await(await app(new Request(env.APP_URL+'/api/admin/cleanup/preview',{method:'POST',headers,body:JSON.stringify({from:'2000-01-01',to:'2099-12-31'})}))).json();
-  const body=password=>JSON.stringify({token:preview.token,selectedIds:preview.rows.map(row=>row.id),confirmation:'DELETE',password});
-  let r=await app(new Request(env.APP_URL+'/api/admin/cleanup',{method:'POST',headers,body:body(env.ADMIN_PASSWORD)}));assert.equal(r.status,503);assert((await r.json()).error.includes('MANAGE_PASSWORD'));
-  const configured=createApi(f.store,{...googleEnv,MANAGE_PASSWORD:'different-confirmation-password'});
-  r=await configured(new Request(env.APP_URL+'/api/admin/cleanup',{method:'POST',headers,body:body(env.ADMIN_PASSWORD)}));assert.equal(r.status,403);
-  r=await configured(new Request(env.APP_URL+'/api/admin/cleanup',{method:'POST',headers,body:body('different-confirmation-password')}));assert.equal(r.status,200);
- }finally{await f.close();}
-});

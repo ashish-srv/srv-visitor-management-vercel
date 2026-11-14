@@ -1,4 +1,4 @@
-export const emptyFilters=()=>({from:'',to:'',statuses:[],hosts:[],search:''});
+export const emptyFilters=()=>({from:'',to:'',statuses:[],hosts:[],offices:[],attendance:[],search:''});
 export function filterParams(filters,extra={}){
  const params=new URLSearchParams();
  for(const [key,value] of Object.entries({...filters,...extra}))params.set(key,Array.isArray(value)?JSON.stringify(value):String(value));

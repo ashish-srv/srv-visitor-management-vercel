@@ -2,6 +2,8 @@
 
 Vercel-ready visitor registration and management app, with Neon PostgreSQL records and n8n email/WhatsApp delivery. Verdana, SRV branding, responsive laptop/tablet/mobile layouts. The visitor form needs no login; management supports Google Workspace sign-in with Super Admin, Admin and read-only Application User roles, plus owner password recovery during setup.
 
+See [APP-UPGRADE-SETUP.md](APP-UPGRADE-SETUP.md) for the office/group/checkout upgrade, private Google storage setup and the intentionally disabled OTP integration.
+
 ## What is included
 
 - Self-service check-in with the Indian flag and **+91 selected by default**, selectable international calling codes, a searchable multi-select host dropdown with photos/designations and Clear/Cancel/OK controls, plus an optional typed unlisted name. POC IDs and contact details are not displayed in the guest list. After submission, **Register another visitor** clears the previous details and starts a new request.
@@ -14,8 +16,10 @@ Vercel-ready visitor registration and management app, with Neon PostgreSQL recor
 - Hosts can have a designation, optional department and optional photo. The visitor list shows **Name (Designation)** and the photo or initials. The recorded visit retains the selected designation labels even if profiles are edited later.
 - Email actions open a secure confirmation/reason page. WhatsApp Approve acts on the verified sender; Reject sends a link to the same reason page. No decision is recorded by opening an email link alone.
 - Optional welcome email/WhatsApp immediately after form submission, before approval, with guest Wi-Fi and company/video links. WhatsApp to guests requires their form opt-in.
-- Dashboard, visitor search, inclusive IST date filters, multiple statuses/hosts with staged Clear/Cancel/OK controls, Reset all, CSV export, Excel export with audit history, and password-confirmed date-range deletion of Pending, Approved and Rejected visits with a preview count for each status. OK applies selections; Reset all clears draft and applied selections, dates, search and pagination. Exports use the same applied filters. Host filters include historical designation labels and unlisted names.
+- Dashboard, visitor search, inclusive IST date filters, multiple statuses/hosts with staged Clear/Cancel/OK controls, Reset all, CSV export, Excel export with audit history, and permanent visit history. Routine deletion is disabled; the old cleanup API cannot remove history. OK applies selections; Reset all clears draft and applied selections, dates, search and pagination. Exports use the same applied filters. Host filters include historical designation labels and unlisted names.
 - Google sign-in and an approved-user list with server-enforced roles. Super Admin chooses each Admin's permission checkboxes. Application Users see all visitor history read-only; exports require a separate permission. See [GOOGLE-LOGIN-SETUP.md](GOOGLE-LOGIN-SETUP.md) for the additive database migration, exact callback and first-master setup.
+- Office-based host filtering, company/designation, Individual/Group arrivals, per-member private Drive selfies when enabled, reception-assisted registration, personal host checkout links, per-member departure audit and an automatic Google Sheet copy. Visitor-year and all-time totals count people.
+- OTP generation and verification are prepared but disabled until the dedicated delivery workflow and incoming-router isolation are connected. No SMS.
 - n8n delivery outbox with immutable snapshots, safe claim tokens and explicit delivery results. Ambiguous sends are not automatically resent.
 
 ## Upload to your NEW GitHub repository
@@ -56,7 +60,7 @@ Preview deployments may render the UI, but mutations accept only `APP_URL` as th
 3. Submit once; confirm the dashboard has one visit and both channels reach all test approvers. Refreshing/retrying the same submission must not duplicate the visit.
 4. Confirm selected hosts receive approval controls. A fixed recipient not selected as host must receive an informational alert with no buttons. If the same person is both selected and fixed, they must receive one arrival request per channel.
 5. Approve as one selected host: late clicks show the existing result and actor. For another visit reject as one host: it stays pending. Reject as all selected hosts: it becomes rejected. Fixed-only recipients must be unable to approve or reject through any channel.
-6. Test sender identity, Reply-to, opted-in and opted-out WhatsApp visitors, welcome information, exports and a small date-range cleanup including Pending visits.
+6. Test sender identity, Reply-to, opted-in and opted-out WhatsApp visitors, welcome information, exports and immutable group checkouts.
 7. Replace the old Google Form QR with the new app QR only after these checks pass. This source does not alter or migrate your working Google Form.
 
 ## Bulk hosts, designation and photos

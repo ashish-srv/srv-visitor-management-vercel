@@ -59,9 +59,9 @@ test('CSV and Excel exports include matching data safely and the Excel audit she
  const env={APP_URL:'https://example.com',SESSION_SECRET:'fake-session-secret-at-least-32-chars',ADMIN_PASSWORD:'fictional-recovery-password'},csrf='fake-csrf';
  const cookie='srv_admin='+sign({purpose:'admin',exp:Date.now()+10000,csrf},env.SESSION_SECRET);
  const v={id:'visit',reference:'VIS-EXAMPLE',created_at:'2026-10-28T05:00:00Z',visitor_name:'=HYPERLINK("bad")',email:'visitor@example.com',phone:'+919876543210',requested_names:['Person One','Person Two'],purpose:'Meeting',status:'approved',finalized_by:'Fixed Approver',finalized_at:'2026-10-28T05:05:00Z',whatsapp_consent:true};
- const store={list:async()=>({rows:[v]}),exportAudit:async()=>[{reference:v.reference,at:v.finalized_at,actor:v.finalized_by,action:'visit_approved',channel:'email/link',detail:{}}]};
+ const store={list:async()=>({rows:[v]}),membersFor:async()=>[],exportAudit:async()=>[{reference:v.reference,at:v.finalized_at,actor:v.finalized_by,action:'visit_approved',channel:'email/link',detail:{}}]};
  const app=createApi(store,env);
  const csv=await app(new Request(env.APP_URL+'/api/admin/export?format=csv',{headers:{cookie}}));assert.equal(csv.status,200);assert((await csv.text()).includes("'=HYPERLINK"));
  const response=await app(new Request(env.APP_URL+'/api/admin/export?format=xlsx',{headers:{cookie}}));assert.equal(response.status,200);
- const book=new ExcelJS.Workbook();await book.xlsx.load(Buffer.from(await response.arrayBuffer()));assert.equal(book.worksheets.length,2);assert.equal(book.worksheets[0].getCell('C2').value,"'=HYPERLINK(\"bad\")");assert.equal(book.worksheets[1].getCell('C2').value,'Fixed Approver');
+ const book=new ExcelJS.Workbook();await book.xlsx.load(Buffer.from(await response.arrayBuffer()));assert.equal(book.worksheets.length,3);assert.equal(book.worksheets[0].getCell('C2').value,"'=HYPERLINK(\"bad\")");assert.equal(book.getWorksheet('Approvals and audit').getCell('C2').value,'Fixed Approver');
 });

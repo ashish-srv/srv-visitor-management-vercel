@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import sharp from 'sharp';
+import {fixture,env} from './helpers.js';
+import {createGoogleStorage,seal,unseal} from '../server/google-storage.js';
+import {createApi} from '../server/api.js';
+import {sign} from '../server/security.js';
+const storageEnv={...env,GOOGLE_STORAGE_CLIENT_ID:'fictional-client',GOOGLE_STORAGE_CLIENT_SECRET:'fictional-secret'};
+const client=()=>({setCredentials(){},async getAccessToken(){return{token:'fictional-access-token'};}});
+async function connect(f){await f.db.query('INSERT INTO google_storage(id,refresh_token,folder_id,sheet_id,owner_email) VALUES(true,$1,\'private-folder\',\'private-sheet\',\'owner@example.com\')',[seal('fictional-refresh-token',env.SESSION_SECRET)]);}
+function sheetService(){const sheet=[['Member ID']],requests=[];let failNext=false,afterWrite;
+ return{sheet,requests,set fail(value){failNext=value;},set afterWrite(fn){afterWrite=fn;},fetch:async(url,options={})=>{
+  requests.push({url,options});assert.equal(options.headers.authorization,'Bearer fictional-access-token');
+  if(options.method==='POST'&&url.endsWith('values:batchUpdate')){const b=JSON.parse(options.body);assert.equal(b.valueInputOption,'RAW');for(const d of b.data){const index=Number(d.range.match(/!A(\d+)/)[1])-1;sheet[index]=d.values[0];}if(afterWrite){const fn=afterWrite;afterWrite=null;await fn();}if(failNext){failNext=false;return new Response('{}',{status:503});}return new Response('{}');}
+  if(url.includes('/values/'))return new Response(JSON.stringify({values:sheet.map(row=>[row[0]])}));
+  throw new Error('Unexpected mock request '+url);
+ }};
+}
+test('Google refresh tokens are encrypted with authentication and are not exposed by storage status',async()=>{
+ const encrypted=seal('secret-refresh',env.SESSION_SECRET);assert(!encrypted.includes('secret-refresh'));assert.equal(unseal(encrypted,env.SESSION_SECRET),'secret-refresh');const tampered=Buffer.from(encrypted,'base64url');tampered[30]^=1;assert.throws(()=>unseal(tampered.toString('base64url'),env.SESSION_SECRET));
+ const f=await fixture();try{await connect(f);const storage=createGoogleStorage(f.db,storageEnv,{storageClientFactory:client}),status=await storage.status();assert(status.connected);assert(!JSON.stringify(status).includes('refresh'));assert.equal(status.owner,'owner@example.com');}finally{await f.close();}
+});
+test('Sheet retry after an ambiguous accepted write upserts the same member rows and newer visit events are not acknowledged prematurely',async()=>{
+ const f=await fixture();try{await connect(f);const input={...f.input(),registrationType:'group',members:[{id:randomUUID(),name:'Other visitor'}]},created=await f.created(input),remote=sheetService(),storage=createGoogleStorage(f.db,storageEnv,{fetch:remote.fetch,storageClientFactory:client});
+  remote.fail=true;assert((await storage.sync()).retry);assert.equal(remote.sheet.length,3);assert.equal((await storage.status()).pending,1);
+  await f.db.query('UPDATE sheet_outbox SET retry_after=null');remote.afterWrite=async()=>{await f.store.decide({visitId:created.visit.id,approverId:created.detail.approvals.find(a=>a.roles.includes('poc')).id},'approve','','test');};
+  assert.equal((await storage.sync()).synced,1);assert.equal(remote.sheet.length,3);assert.equal((await storage.status()).pending,1,'a decision arriving during the copy still needs its own update');
+  assert.equal((await storage.sync()).synced,1);assert.equal((await storage.status()).pending,0);assert.equal(remote.sheet.length,3);assert(remote.sheet.slice(1).every(row=>row[13]==='approved'));
+  assert(!remote.requests.some(r=>r.url.includes('permissions')));assert(!JSON.stringify(remote.sheet).includes('fictional-refresh-token'));
+ }finally{await f.close();}
+});
+test('simultaneous Sheet workers acquire one lease and do not append duplicate visitors',async()=>{
+ const f=await fixture();try{await connect(f);await f.created();const remote=sheetService(),storage=createGoogleStorage(f.db,storageEnv,{fetch:remote.fetch,storageClientFactory:client});const results=await Promise.all([storage.sync(),storage.sync()]);assert(results.some(r=>r.busy));assert.equal(remote.sheet.length,2);}finally{await f.close();}
+});
+test('visitor selfies are re-encoded, named with visitor and reference, uploaded only to private Drive and remain inaccessible without staff permission',async()=>{
+ const f=await fixture();try{await connect(f);let upload;const storage=createGoogleStorage(f.db,storageEnv,{storageClientFactory:client,fetch:async(url,options)=>{assert(url.startsWith('https://www.googleapis.com/upload/drive/'));upload=options;return new Response(JSON.stringify({id:'drive-file-only'}));}});
+  const image=await sharp({create:{width:1200,height:1000,channels:3,background:'#887766'}}).png().toBuffer(),requestKey=randomUUID(),result=await storage.upload({name:'Visitor Example',memberId:requestKey,photoData:'data:image/png;base64,'+image.toString('base64')},{requestKey});assert(result.size<=200000);assert(Buffer.isBuffer(upload.body));assert(upload.body.includes(Buffer.from('Visitor Example_VIS-')));assert(upload.body.includes(Buffer.from('private-folder')));assert(!upload.body.includes(Buffer.from('anyone')));
+  const row=(await f.db.query('SELECT * FROM visitor_uploads')).rows[0];assert.equal(row.file_id,'drive-file-only');assert.equal(row.visitor_name,'Visitor Example');assert(!('photo_data' in row));
+  const app=createApi(f.store,env,{storage});assert.equal((await app(new Request(env.APP_URL+'/api/admin/member-photo/'+requestKey))).status,401);
+  await assert.rejects(storage.upload({name:'Bad',memberId:requestKey,photoData:'data:image/svg+xml;base64,AAA='},{requestKey}),/JPG/);
+ }finally{await f.close();}
+});
+test('required selfies cannot be enabled before Drive is connected; OAuth storage setup is Super Admin only',async()=>{
+ const f=await fixture();try{const csrf='test-storage',cookie='srv_admin='+sign({purpose:'admin',csrf,exp:Date.now()+60000},env.SESSION_SECRET),headers={cookie,origin:env.APP_URL,'x-csrf-token':csrf},app=createApi(f.store,env),result=await app(new Request(env.APP_URL+'/api/admin/settings',{method:'PUT',headers,body:JSON.stringify({...await f.store.settings(),selfiesRequired:true})}));assert.equal(result.status,400);assert((await result.json()).error.includes('Connect Google storage'));
+ }finally{await f.close();}
+});
+
+test('connecting My Drive verifies OAuth state and configures the new history tab with room for every column',async()=>{
+ const f=await fixture();try{
+  let authorization,created=0,grid;
+  const oauth={
+   async generateCodeVerifierAsync(){return{codeVerifier:'fake-verifier',codeChallenge:'fake-challenge'};},
+   generateAuthUrl(options){authorization=options;return'https://accounts.google.com/mock';},
+   async getToken(options){assert.equal(options.codeVerifier,'fake-verifier');return{tokens:{access_token:'mock-access',refresh_token:'mock-refresh',id_token:'mock-id',scope:'openid email https://www.googleapis.com/auth/drive.file'}};},
+   async verifyIdToken(){return{getPayload:()=>({email:'owner@example.com',email_verified:true,nonce:authorization.nonce})};}
+  };
+  const storage=createGoogleStorage(f.db,storageEnv,{storageClientFactory:()=>oauth,fetch:async(url,options)=>{
+   assert.equal(options.headers.authorization,'Bearer mock-access');
+   if(url.includes('/drive/v3/files?'))return new Response(JSON.stringify({id:++created===1?'private-folder':'private-sheet'}));
+   if(url.endsWith('?fields=sheets.properties'))return new Response(JSON.stringify({sheets:[{properties:{sheetId:0,gridProperties:{columnCount:26,rowCount:1000}}}]}));
+   if(url.endsWith(':batchUpdate')){grid=JSON.parse(options.body).requests[0].updateSheetProperties.properties;return new Response('{}');}
+   throw new Error('Unexpected mock request');
+  }});
+  const start=await storage.start({actor:'Recovery Administrator',userId:null});
+  const callback=state=>new Request(env.APP_URL+'/api/storage/google/callback?code=fake-code&state='+state,{headers:{cookie:start.cookie.split(';')[0]}});
+  await assert.rejects(storage.callback(callback('wrong')));assert.equal(created,0);
+  await storage.callback(callback(authorization.state));assert.equal(authorization.access_type,'offline');assert.deepEqual(authorization.scope,['https://www.googleapis.com/auth/drive.file','openid','email']);
+  assert.equal(grid.sheetId,0);assert.equal(grid.title,'Visitors');assert.equal(grid.gridProperties.columnCount,28);
+  assert.equal((await storage.status()).sheetId,'private-sheet');
+ }finally{await f.close();}
+});

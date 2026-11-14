@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@vercel/blob": "2.4.0",
+    "@vercel/functions": "^3.11.3",
     "exceljs": "^4.4.0",
     "google-auth-library": "11.3.1",
     "lucide-react": "^0.468.0",

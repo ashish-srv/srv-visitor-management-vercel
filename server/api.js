@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { defaults, fail, AppError, visitInput, personInput, settingsInput, text, phone, isUuid, sheetText, actionAccess } from './domain.js';
-import { sign, verify, same, adminPasswordMatches, managePasswordMatches, requireOrigin, ipKey, waSignature } from './security.js';
+import { defaults, fail, AppError, visitInput, personInput, settingsInput, text, phone, isUuid, sheetText, actionAccess, offices } from './domain.js';
+import { sign, verify, same, adminPasswordMatches, requireOrigin, ipKey, waSignature } from './security.js';
+import {otpReady} from './phone-verification.js';
+import {expiredStorageCookie} from './google-storage.js';
 import { rejectionPrompt } from './messages.js';
 import {parseHostFile,hostWorkbook} from './host-import.js';
 import {uploadHeadshot,removeHeadshot} from './host-photos.js';
@@ -40,6 +42,10 @@ async function session(request, env, store, mutation = false) {
   return {...claim,user:recoveryUser()};
 }
 function routePermission(path){
+  if(path.startsWith('/api/admin/member-photo/'))return 'view_photos';
+  if(path==='/api/admin/register')return 'register_visitors';
+  if(path==='/api/admin/checkout')return 'check_out_visitors';
+  if(path.startsWith('/api/admin/storage'))return 'manage_settings';
   if(path.startsWith('/api/admin/users'))return 'manage_users';
   if(path==='/api/admin/setup'||path==='/api/admin/settings')return 'manage_settings';
   if(path.startsWith('/api/admin/people')||path.startsWith('/api/admin/hosts'))return 'manage_people';
@@ -76,6 +82,8 @@ async function inbound(message,store,env) {
 }
 
 export function createApi(store, env = process.env, dependencies = {}) {
+  const storage=dependencies.storage||store.googleStorage;
+  const background=()=>{if(storage)dependencies.background?.(storage.sync().catch(()=>{}));};
   return async function api(request) {
     try {
       const url = new URL(request.url), path = url.pathname.replace(/\/$/,''), method = request.method;
@@ -93,16 +101,56 @@ export function createApi(store, env = process.env, dependencies = {}) {
           return redirect('/manage',[cookie(login.token,4*3600),expiredGoogleCookie()]);
         }catch(error){return redirect('/manage?auth_error='+({403:'not_allowed',503:'setup_required'}[error.status]||'failed'),[expiredGoogleCookie()]);}
       }
+      if(path==='/api/storage/google/callback'&&method==='GET'){
+        try{await storage.callback(request);background();return redirect('/manage?storage=connected',[expiredStorageCookie()]);}
+        catch{return redirect('/manage?storage=failed',[expiredStorageCookie()]);}
+      }
       if (path === '/api/public/config' && method === 'GET') {
-        const s = await store.settings(), people = await store.people();
-        return json({ officeName:s.officeName,enabled:s.enabled,whatsappEnabled:s.whatsappEnabled,pocs:people.filter(p => p.active && p.is_poc).map(({id,name,designation,department,photo_url}) => ({id,name,designation,department,photo_url})) });
+        const s=await store.settings(),people=await store.people(),google=await storage.status();
+        return json({officeName:s.officeName,enabled:s.enabled,whatsappEnabled:s.whatsappEnabled,offices,otpEnabled:otpReady(env),selfiesRequired:s.selfiesRequired,selfiesAvailable:google.connected,
+          pocs:people.filter(p=>p.active&&p.is_poc).map(({id,name,designation,department,photo_url,offices})=>({id,name,designation,department,photo_url,offices}))});
+      }
+      if(path==='/api/public/phone/send'&&method==='POST'){
+        requireOrigin(request,new URL(env.APP_URL).origin);
+        await store.rateLimit('otp:'+ipKey(request,env.SESSION_SECRET),15,600);
+        if(!(await store.settings()).enabled)fail(503,'Visitor registration is closed.');
+        return json(await store.startPhoneVerification(await parse(request),dependencies.otpFetch));
+      }
+      if(path==='/api/public/phone/verify'&&method==='POST'){
+        requireOrigin(request,new URL(env.APP_URL).origin);
+        await store.rateLimit('otp-check:'+ipKey(request,env.SESSION_SECRET),40,600);
+        return json(await store.verifyPhone(await parse(request)));
+      }
+      if(path==='/api/public/photos/prepare'&&method==='POST'){
+        requireOrigin(request,new URL(env.APP_URL).origin);
+        await store.rateLimit('photo-grant:'+ipKey(request,env.SESSION_SECRET),10,600);
+        const b=await parse(request),number=phone(b.phone);
+        if(!isUuid(b.requestKey)||!number||b.privacyConsent!==true)fail(400,'Enter your mobile number and acknowledge the visitor privacy notice before taking photos.');
+        if(!(await store.settings()).enabled)fail(503,'Visitor registration is closed.');
+        if(b.assisted){const current=await session(request,env,store,true);if(!hasPermission(current.user,'register_visitors'))fail(403,'Reception access is required.');}
+        if(!(await storage.status()).connected)fail(503,'Google Drive photo storage has not been connected.');
+        return json({token:sign({purpose:'visitor_photos',requestKey:b.requestKey,exp:Date.now()+1800000},env.SESSION_SECRET)});
+      }
+      if(path==='/api/public/photos'&&method==='POST'){
+        requireOrigin(request,new URL(env.APP_URL).origin);
+        await store.rateLimit('photos:'+ipKey(request,env.SESSION_SECRET),60,600);
+        const b=await parse(request,750000),claim=verify(b.token,env.SESSION_SECRET,'visitor_photos');
+        return json(await storage.upload(b,claim));
       }
       if (path === '/api/public/visits' && method === 'POST') {
         requireOrigin(request,new URL(env.APP_URL).origin);
         await store.rateLimit('submit:' + ipKey(request,env.SESSION_SECRET),20,600);
-        const result = await store.createVisit(visitInput(await parse(request)));
-        await dispatch(env);
-        return json(result,201);
+        const result=await store.createVisit(visitInput(await parse(request)),{enforceConsent:true});
+        background();await dispatch(env);return json(result,201);
+      }
+      if(path==='/api/checkout/view'&&method==='POST'){
+        const body=await parse(request),claim=verify(body.token,env.SESSION_SECRET,'checkout');
+        return json(await store.checkoutView(claim));
+      }
+      if(path==='/api/checkout/confirm'&&method==='POST'){
+        requireOrigin(request,new URL(env.APP_URL).origin);
+        const body=await parse(request),claim=verify(body.token,env.SESSION_SECRET,'checkout');
+        const result=await store.checkout(claim,body);background();await dispatch(env);return json(result);
       }
       if (path === '/api/login' && method === 'POST') {
         requireOrigin(request,new URL(env.APP_URL).origin);
@@ -123,17 +171,18 @@ export function createApi(store, env = process.env, dependencies = {}) {
         requireOrigin(request,new URL(env.APP_URL).origin);
         const body = await parse(request), claim = verify(body.token,env.SESSION_SECRET,'approval');
         const result = await store.decide(claim,body.decision,body.reason || '','email/link');
-        await dispatch(env); return json(result);
+        background();await dispatch(env); return json(result);
       }
       if (path.startsWith('/api/automation/')) {
         requireWorker(request,env);
-        if (path === '/api/automation/claim' && method === 'POST') return json({jobs:await store.claimJobs()});
+        if(path==='/api/automation/otp/cancel'&&method==='POST')return json(await store.cancelPhoneVerification(await parse(request)));
+        if (path === '/api/automation/claim' && method === 'POST'){background();return json({jobs:await store.claimJobs()});}
         if (path === '/api/automation/preflight' && method === 'POST') { const b=await parse(request);if(!isUuid(b.id)||!isUuid(b.claimToken))fail(400,'Invalid job identifiers.');return json(await store.preflightJob(b.id,b.claimToken)); }
         if (path === '/api/automation/result' && method === 'POST') {
           const b = await parse(request); if (!isUuid(b.id) || !isUuid(b.claimToken)) fail(400,'Invalid job identifiers.');
           return json(await store.finishJob(b.id,b.claimToken,b.status,b.providerId,b.error));
         }
-        if (path === '/api/automation/whatsapp' && method === 'POST') return json(await inbound(await parse(request),store,env));
+        if (path === '/api/automation/whatsapp' && method === 'POST'){const result=await inbound(await parse(request),store,env);background();return json(result);}
       }
       if (path.startsWith('/api/admin/')) {
         const current=await session(request,env,store,method !== 'GET'),actor=current.user.email||current.user.name;
@@ -141,11 +190,26 @@ export function createApi(store, env = process.env, dependencies = {}) {
         if(path==='/api/admin/users'&&method==='GET')return json(await store.appUsers());
         if(path==='/api/admin/users/people'&&method==='GET')return json(await store.appUserPeople());
         if(path==='/api/admin/users'&&method==='PUT')return json(await store.saveAppUser(await parse(request),current.user));
-        if (path === '/api/admin/stats' && method === 'GET') return json(await store.stats());
+        if(path.startsWith('/api/admin/storage')){
+          if(current.user.role!=='super_admin')fail(403,'Only a Super Admin can connect or synchronize Google storage.');
+          if(path==='/api/admin/storage'&&method==='GET'){const status=await storage.status();if(status.connected&&status.pending)background();return json({...status,otpEnabled:otpReady(env)});}
+          if(path==='/api/admin/storage/connect'&&method==='POST'){const result=await storage.start({actor,userId:current.user.id,sub:current.sub});return json({url:result.url},200,{'set-cookie':result.cookie});}
+          if(path==='/api/admin/storage/sync'&&method==='POST'){await store.queueMirrorBackfill();background();return json({queued:true});}
+        }
+        if(path==='/api/admin/register'&&method==='POST'){
+          const result=await store.createVisit(visitInput(await parse(request)),{staff:true,actor,otpActive:otpReady(env),enforceConsent:true});background();await dispatch(env);return json(result,201);
+        }
+        if(path==='/api/admin/checkout'&&method==='POST'){
+          const body=await parse(request);if(!isUuid(body.visitId))fail(400,'Invalid visit.');
+          const result=await store.checkout({visitId:body.visitId},body,actor);background();await dispatch(env);return json(result);
+        }
+        const photo=path.match(/^\/api\/admin\/member-photo\/([a-f0-9-]+)$/);
+        if(photo&&method==='GET'&&isUuid(photo[1])){const file=await store.visitorPhoto(photo[1]);return new Response(await storage.photo(file.drive_file_id),{headers:{'content-type':'image/webp','cache-control':'private, no-store','x-content-type-options':'nosniff'}});}
+        if (path === '/api/admin/stats' && method === 'GET') return json(await store.stats(Object.fromEntries(url.searchParams)));
         if (path === '/api/admin/setup' && method === 'GET') return json(setupStatus(env));
         if (path === '/api/admin/filter-options' && method === 'GET') return json(await store.filterOptions());
         if (path === '/api/admin/settings' && method === 'GET') return json(await store.settings());
-        if (path === '/api/admin/settings' && method === 'PUT') return json(await store.saveSettings(settingsInput(await parse(request)),actor));
+        if(path==='/api/admin/settings'&&method==='PUT'){const settings=settingsInput(await parse(request));if(settings.selfiesRequired&&!(await storage.status()).connected)fail(400,'Connect Google storage before requiring visitor selfies.');return json(await store.saveSettings(settings,actor));}
         if (path === '/api/admin/people' && method === 'GET') return json(await store.people());
         if (path === '/api/admin/people' && method === 'PUT') return json(await store.savePerson(personInput(await parse(request)),actor));
         if(path==='/api/admin/hosts/template'&&method==='GET')return new Response(await hostWorkbook(),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="SRV_Host_Upload_Template.xlsx"','cache-control':'no-store'}});
@@ -174,25 +238,13 @@ export function createApi(store, env = process.env, dependencies = {}) {
         const detail = path.match(/^\/api\/admin\/visits\/([a-f0-9-]+)$/);
         if (detail && method === 'GET' && isUuid(detail[1])) return json(await store.detail(detail[1]));
         if (path === '/api/admin/dispatch' && method === 'POST') { await dispatch(env); return json({ queued:true }); }
-        if (path === '/api/admin/retry' && method === 'POST') { const body = await parse(request); if (!isUuid(body.id)) fail(400,'Invalid job.'); const result = await store.retryJob(body.id,actor); await dispatch(env); return json(result); }
-        if (path === '/api/admin/cleanup/preview' && method === 'POST') {
-          const preview = await store.previewCleanup(await parse(request));
-          return json({count:preview.count,counts:preview.counts,rows:preview.rows,token:sign({purpose:'cleanup',count:preview.count,filters:preview.filters,hash:preview.hash,exp:Date.now()+600000},env.SESSION_SECRET)});
-        }
-        if (path === '/api/admin/cleanup' && method === 'POST') {
-          const body = await parse(request,300000);
-          await store.rateLimit('cleanup:' + ipKey(request,env.SESSION_SECRET),10,900);
-          if (body.confirmation !== 'DELETE' || !managePasswordMatches(text(body.password,200),env,current.user)) fail(403,'Type DELETE and enter the correct management confirmation password.');
-          let preview;
-          try{preview=verify(body.token,env.SESSION_SECRET,'cleanup');}
-          catch(error){if(error.status===401)fail(409,'This deletion preview is invalid or has expired. Preview matching visits again.');throw error;}
-          return json(await store.cleanup(preview,body.selectedIds,actor));
-        }
+        if (path === '/api/admin/retry' && method === 'POST') { const body = await parse(request); if (!isUuid(body.id)) fail(400,'Invalid job.'); const result = await store.retryJob(body.id,actor); background();await dispatch(env); return json(result); }
+        if(path.startsWith('/api/admin/cleanup'))fail(410,'Visit history is retained permanently. Deletion from the application is disabled.');
         if (path === '/api/admin/export' && method === 'GET') {
           const {rows} = await store.list(Object.fromEntries(url.searchParams),1,true);
-          const columns = ['Reference','Check-in (IST)','Visitor','Email','Phone','Person(s) to meet','Purpose','Status','Decision by','Decision time (IST)','WhatsApp consent','Final decision','Decision source'];
+          const columns = ['Reference','Check-in (IST)','Visitor','Email','Phone','Person(s) to meet','Purpose','Status','Decision by','Decision time (IST)','WhatsApp consent','Final decision','Decision source','Office','Company','Designation','Registration type','People','Phone verification','Onsite people'];
           const date = value => value ? new Date(value).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',hour12:false}) : '';
-          const records = rows.map(v => [v.reference,date(v.created_at),v.visitor_name,v.email,v.phone,v.requested_names.join('; '),v.purpose,v.status,v.finalized_by,date(v.finalized_at),v.whatsapp_consent?'Yes':'No',v.is_final?'Yes':'No',v.decision_source||'none']);
+          const records = rows.map(v => [v.reference,date(v.created_at),v.visitor_name,v.email,v.phone,v.requested_names.join('; '),v.purpose,v.status,v.finalized_by,date(v.finalized_at),v.whatsapp_consent?'Yes':'No',v.is_final?'Yes':'No',v.decision_source||'none',v.office_location,v.company,v.designation,v.registration_type,v.group_size,v.verification_status,v.onsite_count]);
           const stamp = new Date().toISOString().slice(0,10);
           if (url.searchParams.get('format') === 'xlsx') {
             const ExcelJS = (await import('exceljs')).default;
@@ -201,7 +253,10 @@ export function createApi(store, env = process.env, dependencies = {}) {
             sheet.getRow(1).font = {bold:true,color:{argb:'FFFFFFFF'},name:'Verdana'};
             sheet.getRow(1).fill = {type:'pattern',pattern:'solid',fgColor:{argb:'FF981922'}};
             sheet.columns.forEach((c,i) => { c.width = i===6 ? 50 : 25; });
-            sheet.views = [{state:'frozen',ySplit:1}]; sheet.autoFilter = {from:'A1',to:'M1'};
+            sheet.views = [{state:'frozen',ySplit:1}]; sheet.autoFilter = {from:'A1',to:'T1'};
+            const members=book.addWorksheet('Visitors and departures');members.addRow(['Visit reference','Office','Visitor','Lead visitor','Departure (IST)','Recorded (IST)','Checked out by','Channel','Drive file ID','Photo name']);
+            for(const m of await store.membersFor(rows.map(v=>v.id)))members.addRow([m.reference,m.office_location,m.name,m.is_lead?'Yes':'No',date(m.checked_out_at),date(m.checkout_recorded_at),m.checked_out_by||'',m.checkout_channel||'',m.drive_file_id,m.photo_name].map(sheetText));
+            members.columns.forEach(c=>{c.width=28;});
             const auditSheet = book.addWorksheet('Approvals and audit');
             auditSheet.addRow(['Reference','Time (IST)','Actor','Action','Channel','Reason / detail']);
             for (const a of await store.exportAudit(rows.map(v=>v.id))) auditSheet.addRow([a.reference,date(a.at),a.actor,a.action,a.channel,a.detail.reason || JSON.stringify(a.detail)].map(sheetText));
