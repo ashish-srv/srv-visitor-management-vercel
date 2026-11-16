@@ -3,12 +3,13 @@ import { createRoot } from 'react-dom/client';
 import { ArrowRight, Check, CheckCircle2, XCircle, Clock3, Users, Search, Download, ShieldCheck, LayoutDashboard, Settings, ClipboardList, LogOut, Plus, RefreshCw, Trash2, Mail, MessageCircle, X, QrCode, ExternalLink, Upload, Camera } from 'lucide-react';
 import './styles.css';
 import MultiSelect from './MultiSelect.js';
-import {emptyFilters,filterParams,filterState} from './filter-state.js';
+import {dashboardFilters,emptyFilters,filterParams,filterState} from './filter-state.js';
 import {hasPermission,roleLabels} from './permissions.js';
 import UserManagement from './UserManagement.jsx';
 import RegistrationPanel from './RegistrationForm.jsx';
 import CheckoutPage,{CheckoutMembers} from './Checkout.jsx';
 import StorageSettings from './StorageSettings.jsx';
+import DashboardMetrics from './DashboardMetrics.jsx';
 
 let csrf = '';
 async function api(path, body, method) {
@@ -76,15 +77,100 @@ function Login({onLogin}) {
  {!auth&&!error&&<p>Loading sign-in options…</p>}<a className="back-link" href="/">Back to visitor registration</a></section></div>;
 }
 
-function VisitDetail({id,onClose,onUpdate,canRetry,canCheckout,canPhotos}) {
+function VisitDetail({id,onClose,onUpdate,canRetry,canCheckout,canPhotos,checkoutOnly=false}) {
   const [data,setData]=useState(null),[error,setError]=useState('');
   const load=()=>api('/admin/visits/'+id).then(setData).catch(e=>setError(e.message));
   useEffect(()=>{load();},[id]);
   async function retry(job){try{await api('/admin/retry',{id:job.id});await load();onUpdate();}catch(e){setError(e.message);}}
-  return <Modal title="Visit information & audit" onClose={onClose}><Notice error>{error}</Notice>{data?<><div className="detail-top"><div><h3>{data.visit.visitor_name}</h3><small>{data.visit.reference} · {when(data.visit.created_at)} IST</small></div><Status value={data.visit.status} provisional={!data.visit.is_final&&data.visit.status!=='pending'}/></div><dl className="detail-grid"><div><dt>Email</dt><dd>{data.visit.email}</dd></div><div><dt>Mobile</dt><dd>{data.visit.phone}</dd></div><div><dt>Person(s) to meet</dt><dd>{data.visit.requested_names.join('; ')}</dd></div><div><dt>Purpose</dt><dd>{data.visit.purpose}</dd></div></dl><dl className="detail-grid"><div><dt>Office / company</dt><dd>{data.visit.office_location||'Not recorded'} · {data.visit.company||'Not provided'}</dd></div><div><dt>Designation</dt><dd>{data.visit.designation||'Not provided'}</dd></div><div><dt>People / phone verification</dt><dd>{data.visit.group_size} · {data.visit.verification_status} (lead only)</dd></div><div><dt>Registered by</dt><dd>{data.visit.registered_by||'Guest'}</dd></div></dl>{canPhotos&&data.members?.some(m=>m.has_photo)&&<div className="visitor-photos">{data.members.filter(m=>m.has_photo).map(m=><figure key={m.id}><img src={'/api/admin/member-photo/'+m.id} alt={'Selfie of '+m.name}/><figcaption>{m.name}</figcaption></figure>)}</div>}{canCheckout?<CheckoutMembers api={api} visit={data.visit} members={data.members||[]} onSaved={()=>{load();onUpdate();}}/>:<div className="member-list">{data.members?.map(m=><p key={m.id}><strong>{m.name}</strong> · {m.checked_out_at?`Checked out by ${m.checked_out_by} at ${when(m.checked_out_at)} IST`:'Departure not recorded'}</p>)}</div>}<h3>Approval responses</h3><div className="scroll-table"><table><thead><tr><th>Person</th><th>Role</th><th>Response</th><th>Reason</th><th>Time</th></tr></thead><tbody>{data.approvals.map(a=><tr key={a.id}><td>{a.name}</td><td>{a.roles.join(', ')}</td><td>{a.roles.includes('poc')?a.decision:'Information only'}</td><td>{a.reason||'—'}</td><td>{when(a.decided_at)}</td></tr>)}</tbody></table></div><h3>Notifications</h3><div className="scroll-table"><table><thead><tr><th>Channel</th><th>Type</th><th>Recipient</th><th>Status</th><th>Action</th></tr></thead><tbody>{data.jobs.map(j=><tr key={j.id}><td>{j.channel}</td><td>{j.kind}</td><td>{j.recipient}</td><td><strong>{j.status}</strong>{j.error&&<small className="error-text">{j.error}</small>}</td><td>{canRetry&&j.status==='failed'&&j.attempts<3&&<button className="button small" onClick={()=>retry(j)}>Retry confirmed failure</button>}</td></tr>)}</tbody></table></div><p className="muted small-text">“Sent” means the provider accepted the message, not that the recipient read it. Unknown sends require provider verification before any manual resend.</p><h3>Audit history</h3><ol className="timeline">{data.audit.map((a,i)=><li key={i}><span className="timeline-dot"/><div><strong>{a.action.replaceAll('_',' ')}</strong><p>{a.actor} · {a.channel} · {when(a.at)} IST</p><AuditMeta detail={a.detail}/></div></li>)}</ol></>:<p>Loading…</p>}</Modal>;
+  const departure = canCheckout && data && (
+    <CheckoutMembers api={api} visit={data.visit} members={data.members || []} onSaved={()=>{
+      load();
+      onUpdate();
+    }}/>
+  );
+
+  return <Modal title={checkoutOnly ? 'Check out visitors' : 'Visit information & audit'} onClose={onClose}>
+    <Notice error>{error}</Notice>
+    {data ? <>
+      <div className="detail-top">
+        <div><h3>{data.visit.visitor_name}</h3><small>{data.visit.reference} · {when(data.visit.created_at)} IST</small></div>
+        <Status value={data.visit.status} provisional={!data.visit.is_final&&data.visit.status!=='pending'}/>
+      </div>
+      {checkoutOnly ? departure : <>
+        <dl className="detail-grid">
+          <div><dt>Email</dt><dd>{data.visit.email}</dd></div>
+          <div><dt>Mobile</dt><dd>{data.visit.phone}</dd></div>
+          <div><dt>Person(s) to meet</dt><dd>{data.visit.requested_names.join('; ')}</dd></div>
+          <div><dt>Purpose</dt><dd>{data.visit.purpose}</dd></div>
+          <div><dt>Office / company</dt><dd>{data.visit.office_location||'Not recorded'} · {data.visit.company||'Not provided'}</dd></div>
+          <div><dt>Designation</dt><dd>{data.visit.designation||'Not provided'}</dd></div>
+          <div><dt>People / phone verification</dt><dd>{data.visit.group_size} · {data.visit.verification_status} (lead only)</dd></div>
+          <div><dt>Registered by</dt><dd>{data.visit.registered_by||'Guest'}</dd></div>
+        </dl>
+        {canPhotos&&data.members?.some(m=>m.has_photo)&&<div className="visitor-photos">
+          {data.members.filter(m=>m.has_photo).map(m=><figure key={m.id}>
+            <img src={'/api/admin/member-photo/'+m.id} alt={'Selfie of '+m.name}/><figcaption>{m.name}</figcaption>
+          </figure>)}
+        </div>}
+        {departure || <div className="member-list">
+          {data.members?.map(m=><p key={m.id}>
+            <strong>{m.name}</strong> · {m.checked_out_at
+              ? `Checked out by ${m.checked_out_by} at ${when(m.checked_out_at)} IST`
+              : 'Departure not recorded'}
+          </p>)}
+        </div>}
+        <h3>Approval responses</h3>
+        <div className="scroll-table"><table>
+          <thead><tr><th>Person</th><th>Role</th><th>Response</th><th>Reason</th><th>Time</th></tr></thead>
+          <tbody>{data.approvals.map(a=><tr key={a.id}>
+            <td>{a.name}</td><td>{a.roles.join(', ')}</td><td>{a.roles.includes('poc')?a.decision:'Information only'}</td>
+            <td>{a.reason||'—'}</td><td>{when(a.decided_at)}</td>
+          </tr>)}</tbody>
+        </table></div>
+        <h3>Notifications</h3>
+        <div className="scroll-table"><table>
+          <thead><tr><th>Channel</th><th>Type</th><th>Recipient</th><th>Status</th><th>Action</th></tr></thead>
+          <tbody>{data.jobs.map(j=><tr key={j.id}>
+            <td>{j.channel}</td><td>{j.kind}</td><td>{j.recipient}</td>
+            <td><strong>{j.status}</strong>{j.error&&<small className="error-text">{j.error}</small>}</td>
+            <td>{canRetry&&j.status==='failed'&&j.attempts<3&&<button className="button small" onClick={()=>retry(j)}>Retry confirmed failure</button>}</td>
+          </tr>)}</tbody>
+        </table></div>
+        <p className="muted small-text">“Sent” means the provider accepted the message, not that the recipient read it. Unknown sends require provider verification before any manual resend.</p>
+        <h3>Audit history</h3>
+        <ol className="timeline">{data.audit.map((a,i)=><li key={i}>
+          <span className="timeline-dot"/><div><strong>{a.action.replaceAll('_',' ')}</strong><p>{a.actor} · {a.channel} · {when(a.at)} IST</p><AuditMeta detail={a.detail}/></div>
+        </li>)}</ol>
+      </>}
+    </> : !error && <p>Loading…</p>}
+  </Modal>;
 }
 
-function VisitorTable({rows,onSelect}) {return <div className="scroll-table"><table className="visitor-table"><thead><tr><th>Visitor</th><th>Person(s) to meet</th><th>Check-in · IST</th><th>Status</th><th/></tr></thead><tbody>{rows.map(v=><tr key={v.id}><td><strong>{v.visitor_name}</strong><small>{v.email}</small><small>{v.office_location||'Office not recorded'} · {v.group_size||1} visitor(s) · {v.onsite_count??'—'} onsite</small></td><td>{v.requested_names.join('; ')}</td><td>{when(v.created_at)}<small>{v.reference}</small></td><td><Status value={v.status} provisional={!v.is_final&&v.status!=='pending'}/></td><td><button className="button small" onClick={()=>onSelect(v.id)}>View <ArrowRight size={13}/></button></td></tr>)}</tbody></table>{!rows.length&&<div className="empty-state"><Users size={30}/><h3>No visits to show</h3><p>New registrations will appear here. Try adjusting your filters.</p></div>}</div>;}
+function VisitorTable({rows,onSelect,onCheckout,showOnsiteNames=false,busy=false}) {
+  if (busy) return <p className="empty-state" role="status">Loading visits…</p>;
+  return <div className="scroll-table">
+    <table className="visitor-table">
+      <thead><tr><th>Visitor</th><th>Person(s) to meet</th><th>Check-in · IST</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody>{rows.map(visit=><tr key={visit.id}>
+        <td>
+          <strong>{visit.visitor_name}</strong><small>{visit.email}</small>
+          <small>{visit.office_location||'Office not recorded'} · {visit.group_size||1} visitor(s) · {visit.onsite_count??'—'} onsite</small>
+          {showOnsiteNames && visit.onsite_names?.length > 0 &&
+            <small className="onsite-names">Departure pending: {visit.onsite_names.join(', ')}</small>}
+        </td>
+        <td>{visit.requested_names.join('; ')}</td>
+        <td>{when(visit.created_at)}<small>{visit.reference}</small></td>
+        <td><Status value={visit.status} provisional={!visit.is_final&&visit.status!=='pending'}/></td>
+        <td><div className="visitor-row-actions">
+          {onCheckout && visit.onsite_count>0 &&
+            <button className="button primary small" type="button" onClick={()=>onCheckout(visit.id)}>Check out</button>}
+          <button className="button small" type="button" onClick={()=>onSelect(visit.id)}>View <ArrowRight size={13}/></button>
+        </div></td>
+      </tr>)}</tbody>
+    </table>
+    {!rows.length&&<div className="empty-state"><Users size={30}/><h3>No visits to show</h3><p>New registrations will appear here. Try adjusting your filters.</p></div>}
+  </div>;
+}
 
 function Filters({filters,setFilters,onApply,onReset,hosts,disabled}) {
  const set=(key,value)=>setFilters(f=>({...f,[key]:value}));
@@ -94,7 +180,7 @@ function Filters({filters,setFilters,onApply,onReset,hosts,disabled}) {
   <Field label="To date"><input type="date" value={filters.to} onChange={e=>set('to',e.target.value)}/></Field>
   <MultiSelect label="Office" placeholder="All offices" options={['Pune','Kolkata','Delhi'].map(value=>({value,label:value}))} value={filters.offices||[]} onChange={values=>confirm('offices',values)} disabled={disabled}/>
   <MultiSelect label="Attendance" placeholder="All departures" options={[{value:'onsite',label:'Departure not recorded'},{value:'out',label:'All checked out'}]} value={filters.attendance||[]} onChange={values=>confirm('attendance',values)} disabled={disabled}/>
-  <MultiSelect label="Status" placeholder="All statuses" options={['pending','approved','rejected'].map(value=>({value,label:value[0].toUpperCase()+value.slice(1)}))} value={filters.statuses} onChange={values=>confirm('statuses',values)} disabled={disabled}/>
+  <MultiSelect label="Status" placeholder="All statuses" options={[{value:'pending',label:'Pending'},{value:'awaiting_final',label:'Awaiting a final decision'},{value:'approved',label:'Approved'},{value:'rejected',label:'Rejected'}]} value={filters.statuses} onChange={values=>confirm('statuses',values)} disabled={disabled}/>
   <MultiSelect label="Person(s) to meet" placeholder="All hosts" options={hosts.map(value=>({value,label:value}))} value={filters.hosts} onChange={values=>confirm('hosts',values)} max={20} disabled={disabled}/>
   <Field label="Find a visitor"><input placeholder="Name, email, mobile or reference" value={filters.search} onChange={e=>set('search',e.target.value)}/></Field>
   <div className="filter-buttons"><button className="button primary" type="submit" disabled={disabled}><Search size={15}/> Apply</button><button className="button quiet" type="button" onClick={onReset} disabled={disabled}>Reset all</button></div>
@@ -151,7 +237,13 @@ function Admin() {
   const manageTabs=[['people','People & recipients','manage_people'],['settings','Messaging & welcome','manage_settings'],['users','Application Users','manage_users'],['storage','Google storage & history','super_admin']].filter(t=>t[2]==='super_admin'?currentUser?.role==='super_admin':can(t[2]));
   useEffect(()=>{api('/session').then(s=>{csrf=s.csrf;setCurrentUser(s.user);setSignedIn(true);}).catch(()=>setSignedIn(false));},[]);
   async function load(f=applied,p=page){if(!can('view_visits'))return;const version=++loadVersion.current;setBusy(true);setError('');try{const [s,v,o]=await Promise.all([api('/admin/stats?'+filterParams({offices:f.offices||[]})),api('/admin/visits?'+filterParams(f,{page:p})),api('/admin/filter-options')]);if(version!==loadVersion.current)return;setStats(s);setRows(v.rows);setTotal(v.total);setHostOptions(o.hosts);}catch(e){if(version===loadVersion.current)setError(e.message);}finally{if(version===loadVersion.current)setBusy(false);}}
-  function applyFilters(next){filterDispatch({type:'apply',value:next});load(next,1);}
+  function applyFilters(next){setRows([]);setTotal(0);filterDispatch({type:'apply',value:next});load(next,1);}
+  function openMetric(metric){
+    setTab('visitors');
+    applyFilters(dashboardFilters(metric, applied.offices, stats.date_ist));
+  }
+  const openVisit=id=>setSelected({id, checkoutOnly:false});
+  const openCheckout=can('check_out_visitors')?id=>setSelected({id, checkoutOnly:true}):undefined;
   function resetFilters(){filterDispatch({type:'reset'});load(emptyFilters(),1);}
   const loadPeople=()=>api('/admin/people').then(setPeople);
   useEffect(()=>{if(signedIn){load();if(can('manage_people'))loadPeople().catch(e=>setError(e.message));if(can('manage_settings'))api('/admin/settings').then(setSettings).catch(e=>setError(e.message));if(!can('view_visits'))setTab(can('register_visitors')?'reception':'manage');if(manageTabs.length&&!manageTabs.some(t=>t[0]===manageTab))setManageTab(manageTabs[0][0]);}},[signedIn]);
@@ -165,11 +257,11 @@ function Admin() {
   async function signOut(){try{await api('/logout',{});clearStaff();}catch(e){setError(e.message);}}
   function chooseTab(key){setTab(key);if(key==='dashboard')resetFilters();else if(['visitors','reports'].includes(key))load(applied,page);}
   return <div className="admin-shell"><aside className="sidebar"><Brand/><div className="sidebar-label">WORKSPACE</div><nav>{tabs.map(([key,label,Icon])=><button key={key} className={'nav-item '+(tab===key?'active':'')} onClick={()=>chooseTab(key)}><Icon size={18}/>{label}{key==='visitors'&&stats.pending>0&&<span>{stats.pending}</span>}</button>)}</nav><div className="sidebar-bottom"><a href="/" target="_blank" rel="noreferrer"><ExternalLink size={16}/> Open visitor form</a><button onClick={showQr}><QrCode size={16}/> Visitor QR code</button><button onClick={signOut}><LogOut size={16}/> Sign out</button></div></aside><div className="admin-content"><header className="admin-topbar"><div className="workspace-heading"><span className="eyebrow">SRV MEDIA</span><span>Visitor Management</span></div><div className="topbar-right"><span className="staff-identity" title={currentUser?.email}><strong>{currentUser?.name}</strong><small>{roleLabels[currentUser?.role]}</small></span>{settings&&<span className={'registration-state '+(settings.enabled?'open':'') }><span className="live-dot"/>{settings.enabled?'Registration open':'Registration closed'}</span>}<div className="mobile-staff-actions"><a className="icon-button" href="/" target="_blank" rel="noreferrer" aria-label="Open visitor form"><ExternalLink size={16}/></a><button className="icon-button" aria-label="Visitor QR code" onClick={showQr}><QrCode size={16}/></button><button className="icon-button" aria-label="Sign out" onClick={signOut}><LogOut size={16}/></button></div><span className="admin-avatar">SM</span></div></header><main className="admin-main"><div className="page-heading"><div><span className="eyebrow">VISITOR CENTRE</span><h1>{tabs.find(t=>t[0]===tab)?.[1]||'Application access'}</h1><p>{tab==='dashboard'?'A clear view of who’s here and what needs a response.':tab==='visitors'?'Every visit, decision and conversation in one place.':tab==='reports'?'Download visitor information with the filters you need.':'Manage your people, messaging and visit information.'}</p></div><button className="button" disabled={busy} onClick={()=>load()}><RefreshCw size={15} className={busy?'spin':''}/> Refresh</button></div><Notice error>{error}</Notice>{!tabs.length&&<Notice>Your account has no active permissions. Contact a Super Admin.</Notice>}
-  {can('view_visits')&&tab==='dashboard'&&<><div className="dashboard-office-filter"><MultiSelect label="Office" placeholder="All offices" options={['Pune','Kolkata','Delhi'].map(value=>({value,label:value}))} value={filters.offices||[]} onChange={values=>applyFilters({...emptyFilters(),offices:values})}/><button type="button" className="button quiet" onClick={resetFilters}>Reset</button><p className="small-text muted">Visitor totals count people, including group members. Approval counts refer to registrations.</p></div><div className="metrics">{[['Visitors this year',stats.year_people,Users,'neutral'],['Visitors till date',stats.total_people,Users,'neutral'],['Departure not recorded',stats.onsite,Clock3,'amber'],['Today’s visitors',stats.today,Users,'neutral'],['Awaiting a final decision',stats.pending,Clock3,'amber'],['Approved visits',stats.approved,CheckCircle2,'green'],['Rejected visits',stats.rejected,XCircle,'red']].map(([label,value,Icon,tone])=><section className="metric" key={label}><div><span>{label}</span><strong>{value??'—'}</strong></div><span className={'metric-icon '+tone}><Icon size={22}/></span></section>)}</div><section className="panel"><div className="panel-heading"><div><h2>Recent visitor activity</h2><p>Check-in time and approval status · IST</p></div><button className="text-button" onClick={()=>setTab('visitors')}>View all visits <ArrowRight size={15}/></button></div><VisitorTable rows={rows.slice(0,8)} onSelect={setSelected}/></section><div className="overview-note"><ShieldCheck size={20}/><div><strong>Selected hosts have the final say.</strong><p>Only selected hosts approve or reject. Other fixed recipients receive arrival alerts and the final decision. Every response is audited.</p></div></div></>}
-  {can('view_visits')&&['visitors','reports'].includes(tab)&&<section className="panel"><Filters filters={filters} setFilters={setFilters} onApply={applyFilters} onReset={resetFilters} hosts={[...new Set([...hostOptions,...people.filter(p=>p.is_poc).map(hostDisplay),...filters.hosts])].sort()} disabled={busy}/><div className="results-toolbar"><strong>{total} matching visits</strong>{can('export_visits')&&<div className="inline-actions"><button className="button" disabled={busy} onClick={()=>download('csv')}><Download size={15}/> CSV</button><button className="button primary" disabled={busy} onClick={()=>download('xlsx')}><Download size={15}/> Excel with audit</button></div>}</div><VisitorTable rows={rows} onSelect={setSelected}/><div className="pagination"><span>Page {page} · up to 50 visits per page</span><div className="inline-actions"><button className="button small" disabled={page<=1||busy} onClick={()=>{setPage(page-1);load(applied,page-1);}}>Previous</button><button className="button small" disabled={page*50>=total||busy} onClick={()=>{setPage(page+1);load(applied,page+1);}}>Next</button></div></div>{tab==='reports'&&<p className="report-note">Exports use the applied filters, not only this page. Excel includes a separate approval and audit sheet. Exports are limited to 5,000 visits per file; narrow the date range for larger histories.</p>}</section>}
+  {can('view_visits')&&tab==='dashboard'&&<><div className="dashboard-office-filter"><MultiSelect label="Office" placeholder="All offices" options={['Pune','Kolkata','Delhi'].map(value=>({value,label:value}))} value={filters.offices||[]} onChange={values=>applyFilters({...emptyFilters(),offices:values})}/><button type="button" className="button quiet" onClick={resetFilters}>Reset</button><p className="small-text muted">Visitor totals count people, including group members. Approval counts refer to registrations.</p></div><DashboardMetrics stats={stats} busy={busy} onSelect={openMetric}/><section className="panel"><div className="panel-heading"><div><h2>Recent visitor activity</h2><p>Check-in time and approval status · IST</p></div><button className="text-button" onClick={()=>openMetric('total_people')}>View all visits <ArrowRight size={15}/></button></div><VisitorTable rows={rows.slice(0,8)} onSelect={openVisit} onCheckout={openCheckout} busy={busy}/></section><div className="overview-note"><ShieldCheck size={20}/><div><strong>Selected hosts have the final say.</strong><p>Only selected hosts approve or reject. Other fixed recipients receive arrival alerts and the final decision. Every response is audited.</p></div></div></>}
+  {can('view_visits')&&['visitors','reports'].includes(tab)&&<section className="panel"><Filters filters={filters} setFilters={setFilters} onApply={applyFilters} onReset={resetFilters} hosts={[...new Set([...hostOptions,...people.filter(p=>p.is_poc).map(hostDisplay),...filters.hosts])].sort()} disabled={busy}/><div className="results-toolbar"><strong>{busy?'Loading visits…':`${total} matching visits`}</strong>{can('export_visits')&&<div className="inline-actions"><button className="button" disabled={busy} onClick={()=>download('csv')}><Download size={15}/> CSV</button><button className="button primary" disabled={busy} onClick={()=>download('xlsx')}><Download size={15}/> Excel with audit</button></div>}</div><VisitorTable rows={rows} onSelect={openVisit} onCheckout={openCheckout} showOnsiteNames={applied.attendance.length===1&&applied.attendance.includes('onsite')} busy={busy}/><div className="pagination"><span>Page {page} · up to 50 visits per page</span><div className="inline-actions"><button className="button small" disabled={page<=1||busy} onClick={()=>{setPage(page-1);load(applied,page-1);}}>Previous</button><button className="button small" disabled={page*50>=total||busy} onClick={()=>{setPage(page+1);load(applied,page+1);}}>Next</button></div></div>{tab==='reports'&&<p className="report-note">Exports use the applied filters, not only this page. Excel includes a separate approval and audit sheet. Exports are limited to 5,000 visits per file; narrow the date range for larger histories.</p>}</section>}
   {tab==='reception'&&can('register_visitors')&&<section className="panel padded reception-panel"><RegistrationPanel api={api} assisted/></section>}
   {tab==='manage'&&<><div className="subnav">{manageTabs.map(([key,label])=><button className={manageTab===key?'active':''} key={key} onClick={()=>setManageTab(key)}>{label}</button>)}</div><section className="panel padded">{can('manage_people')&&manageTab==='people'&&<People people={people} onRefresh={loadPeople} onError={setError}/ >}{can('manage_settings')&&manageTab==='settings'&&settings&&<Configuration initial={settings} onSaved={setSettings}/ >}{can('manage_users')&&manageTab==='users'&&<UserManagement api={api}/ >}{currentUser?.role==='super_admin'&&manageTab==='storage'&&<StorageSettings api={api}/ >}</section></>}
-  </main><footer className="admin-footer">SRV Media · Visitor Centre <span>All displayed visit times are in IST.</span></footer></div>{can('view_visits')&&selected&&<VisitDetail canRetry={can('retry_notifications')} canCheckout={can('check_out_visitors')} canPhotos={can('view_photos')} id={selected} onClose={()=>setSelected(null)} onUpdate={()=>load()}/ >}{qr&&<Modal title="Visitor registration QR" onClose={()=>setQr('')}><div className="qr-preview"><img src={qr} alt="QR code for this application's visitor registration page"/><p>Scan to register your visit</p><small>{location.origin}/</small><a className="button primary" href={qr} download="SRV_Visitor_QR.png"><Download size={16}/> Download QR image</a></div></Modal>}</div>;
+  </main><footer className="admin-footer">SRV Media · Visitor Centre <span>All displayed visit times are in IST.</span></footer></div>{can('view_visits')&&selected&&<VisitDetail canRetry={can('retry_notifications')} canCheckout={can('check_out_visitors')} canPhotos={can('view_photos')} id={selected.id} checkoutOnly={selected.checkoutOnly} onClose={()=>setSelected(null)} onUpdate={()=>load()}/ >}{qr&&<Modal title="Visitor registration QR" onClose={()=>setQr('')}><div className="qr-preview"><img src={qr} alt="QR code for this application's visitor registration page"/><p>Scan to register your visit</p><small>{location.origin}/</small><a className="button primary" href={qr} download="SRV_Visitor_QR.png"><Download size={16}/> Download QR image</a></div></Modal>}</div>;
 }
 
 const route=location.pathname;

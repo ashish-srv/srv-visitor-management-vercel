@@ -18,7 +18,11 @@ function whereFilters(f, offset = 0) {
   if(f.attendance?.length===1)add("EXISTS(SELECT 1 FROM visit_members m WHERE m.visit_id=visits.id AND m.checked_out_at IS NULL)=?",f.attendance[0]==='onsite');
   if (f.from) add("created_at >= (?::date::timestamp AT TIME ZONE 'Asia/Kolkata')", f.from);
   if (f.to) add("created_at < ((?::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata')", f.to);
-  if (f.statuses.length) add('status=ANY(?::text[])', f.statuses);
+  if (f.statuses.includes('awaiting_final')) {
+    add('(NOT is_final OR status=ANY(?::text[]))', f.statuses.filter(status=>status!=='awaiting_final'));
+  } else if (f.statuses.length) {
+    add('status=ANY(?::text[])', f.statuses);
+  }
   if (f.hosts.length) add('requested_names && ?::text[]', f.hosts);
   if (f.search) add("concat_ws(' ',visitor_name,email,phone,reference,purpose) ILIKE ?", '%' + f.search.replace(/[\\%_]/g, '\\$&') + '%');
   if (f.poc) add('array_to_string(requested_names,\'; \') ILIKE ?', '%' + f.poc.replace(/[\\%_]/g, '\\$&') + '%');
@@ -185,7 +189,19 @@ export function makeStore(db, env) {
       const total = Number(first(await query(`SELECT count(*) FROM visits WHERE ${clause.sql}`,clause.params)).count);
       if (all && total > 5000) fail(400,'More than 5,000 records match. Choose a narrower date range.');
       const offset = Math.max(0,Math.min(100000,Number(page) - 1 || 0)) * 50;
-      const rows = (await query(`SELECT ${visitColumns},(SELECT count(*)::int FROM visit_members m WHERE m.visit_id=visits.id AND m.checked_out_at IS NULL) AS onsite_count FROM visits WHERE ${clause.sql} ORDER BY created_at DESC LIMIT ${all ? 5000 : 50} OFFSET ${all ? 0 : offset}`,clause.params)).rows;
+      const rows = (await query(`
+        SELECT v.*, departures.onsite_count, departures.onsite_names
+        FROM (
+          SELECT ${visitColumns} FROM visits WHERE ${clause.sql}
+          ORDER BY created_at DESC,id DESC
+          LIMIT ${all ? 5000 : 50} OFFSET ${all ? 0 : offset}
+        ) v
+        CROSS JOIN LATERAL (
+          SELECT count(*)::int AS onsite_count,
+            coalesce(array_agg(name ORDER BY is_lead DESC,name,id),'{}'::text[]) AS onsite_names
+          FROM visit_members WHERE visit_id=v.id AND checked_out_at IS NULL
+        ) departures
+        ORDER BY v.created_at DESC,v.id DESC`,clause.params)).rows;
       return { rows, total };
     },
     async detail(id) {
@@ -207,7 +223,8 @@ export function makeStore(db, env) {
     },
     async stats(raw={}) {
       const f=filters(raw),clause=whereFilters({...f,from:'',to:'',statuses:[],hosts:[],search:'',poc:'',attendance:[]});
-      return first(await query(`SELECT count(*)::int AS total, count(*) FILTER(WHERE NOT is_final)::int AS pending,
+      return first(await query(`SELECT to_char(now() AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD') AS date_ist,
+       count(*)::int AS total, count(*) FILTER(WHERE NOT is_final)::int AS pending,
        count(*) FILTER(WHERE status='approved')::int AS approved,count(*) FILTER(WHERE status='rejected')::int AS rejected,
        coalesce(sum(group_size),0)::int AS total_people,
        coalesce(sum(group_size) FILTER(WHERE date_trunc('year',created_at AT TIME ZONE 'Asia/Kolkata')=date_trunc('year',now() AT TIME ZONE 'Asia/Kolkata')),0)::int AS year_people,

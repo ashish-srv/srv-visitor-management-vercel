@@ -21,3 +21,40 @@
 @media(max-width:600px){.selfie-field{align-items:flex-start;padding:12px;gap:12px}.selfie-preview{width:58px;height:58px;flex-basis:58px}.selfie-field .inline-actions{flex-direction:column;align-items:stretch}.selfie-field .button{font-size:11px;padding:9px}.group-members{padding:12px}.group-members .section-title{flex-direction:column}.otp-input{align-items:stretch;flex-direction:column}.otp-input .field{margin-bottom:0}.otp-input .button{margin-bottom:0}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.dashboard-office-filter .field{width:100%}.checkout-member{padding:12px}.registration-panel .card-heading h2{font-size:25px}.registration-panel .phone-grid{grid-template-columns:130px minmax(0,1fr)}.country-code-select.india-default select{padding-left:38px;font-size:12px}.country-flag{left:9px;font-size:21px}}
 
 svg.country-flag{width:27px;height:19px;top:50%;transform:translateY(-50%)}
+
+
+.metric-link {
+  width: 100%;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color .15s, border-color .15s, box-shadow .15s;
+}
+.metric-link:not(:disabled):hover {
+  border-color: #ba7379;
+  background: #fffafa;
+  box-shadow: 0 2px 8px #98192216;
+}
+.metric-link:focus-visible {
+  outline: 2px solid #981922;
+  outline-offset: 3px;
+}
+.metric-link:disabled { cursor: default; }
+.metric-copy > span { font-size: 11px; color: #586578; }
+.metric-actions { display: grid; justify-items: end; gap: 8px; flex-shrink: 0; }
+.metric-arrow { color: #981922; }
+.visitor-row-actions { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.visitor-row-actions .button { white-space: nowrap; }
+.onsite-names { color: #83580c; overflow-wrap: anywhere; }
+
+@media (max-width: 600px) {
+  .visitor-table th:last-child, .visitor-table td:last-child {
+    position: sticky;
+    right: 0;
+    background: #fff;
+    box-shadow: -3px 0 6px #0f172a0b;
+  }
+  .visitor-row-actions { flex-direction: column; align-items: stretch; }
+  .visitor-row-actions .button { justify-content: center; }
+}

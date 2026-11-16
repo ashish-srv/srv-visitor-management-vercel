@@ -11,3 +11,24 @@ export function filterState(state,action){
  if(action.type==='page')return {...state,page:action.value};
  return state;
 }
+
+export function dashboardFilters(metric, offices, dateIST) {
+ const filters = { ...emptyFilters(), offices: [...offices] };
+ switch (metric) {
+  case 'year_people': {
+   const year = dateIST.slice(0, 4);
+   return { ...filters, from: year + '-01-01', to: year + '-12-31' };
+  }
+  case 'today':
+   return { ...filters, from: dateIST, to: dateIST };
+  case 'onsite':
+   return { ...filters, attendance: ['onsite'] };
+  case 'pending':
+   return { ...filters, statuses: ['awaiting_final'] };
+  case 'approved':
+  case 'rejected':
+   return { ...filters, statuses: [metric] };
+  default:
+   return filters;
+ }
+}

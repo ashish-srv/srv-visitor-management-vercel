@@ -8,6 +8,7 @@ import {checkoutToken} from '../server/operations.js';
 import {verify,sign} from '../server/security.js';
 import {createApi} from '../server/api.js';
 import {upgradeSql} from '../server/migration.js';
+import {dashboardFilters,filterParams} from '../src/filter-state.js';
 const group=f=>({...f.input(),office:'Kolkata',company:'Example Company',designation:'Director',registrationType:'group',members:[{id:randomUUID(),name:'Guest Two'},{id:randomUUID(),name:'Guest Three'}],privacyConsent:true});
 test('office selection is enforced on the server; legacy all-office hosts still work; bulk import preserves locations',async()=>{
  const f=await fixture();try{
@@ -22,7 +23,19 @@ test('group arrivals count people, preserve companion names and company, and fil
  const f=await fixture();try{
   const {visit,detail}=await f.created(group(f));assert.equal(visit.group_size,3);assert.equal(detail.members.length,3);assert.equal(detail.members.find(m=>m.is_lead).name,visit.visitor_name);
   assert.equal(visit.company,'Example Company');assert.equal(visit.verification_status,'unverified');const stats=await f.store.stats({offices:['Kolkata']});assert.equal(stats.total,1);assert.equal(stats.total_people,3);assert.equal(stats.year_people,3);assert.equal(stats.onsite,3);assert.equal((await f.store.stats({offices:['Pune']})).total_people,0);
-  assert.equal((await f.store.list({offices:['Pune']},1,true)).total,0);assert.equal((await f.store.list({offices:['Kolkata'],attendance:['onsite']},1,true)).total,1);
+  assert.equal((await f.store.list({offices:['Pune']},1,true)).total,0);
+  const dashboardList=metric=>f.store.list(Object.fromEntries(filterParams(dashboardFilters(metric,['Kolkata'],stats.date_ist))));
+  const onsite=await dashboardList('onsite');
+  assert.equal(onsite.total,1);
+  assert.deepEqual(onsite.rows[0].onsite_names,[visit.visitor_name,'Guest Three','Guest Two']);
+  assert.equal((await dashboardList('today')).total,1);
+  assert.equal((await dashboardList('year_people')).total,1);
+  assert.equal((await dashboardList('total_people')).total,1);
+  assert.equal((await dashboardList('pending')).total,1);
+  assert.equal((await dashboardList('approved')).total,0);
+  assert.equal((await dashboardList('rejected')).total,0);
+  await f.db.query("UPDATE visits SET status='approved',is_final=false WHERE id=$1",[visit.id]);
+  assert.equal((await dashboardList('pending')).total,1,'include provisional decisions in the awaiting-final KPI');
   assert.throws(()=>filters({offices:['Elsewhere']}));assert.throws(()=>visitInput({...f.input(),registrationType:'group',members:[]}));
  }finally{await f.close();}
 });
@@ -31,6 +44,9 @@ test('host and reception checkout race preserves each first departure, displays 
   const {visit,detail}=await f.created(group(f)),[a,b]=detail.approvals.filter(a=>a.roles.includes('poc')),lead=detail.members.find(m=>m.is_lead),others=detail.members.filter(m=>!m.is_lead);
   const av=await f.store.checkoutView({visitId:visit.id,approverId:a.id});assert.equal(av.complete,false);assert(av.members.every(m=>!m.checked_out_at));
   const first=await f.store.checkout({visitId:visit.id,approverId:a.id},{memberIds:[lead.id]});assert.equal(first.complete,false);assert.equal(first.members.find(m=>m.id===lead.id).checked_out_by,a.name);
+  const remaining=(await f.store.list({attendance:['onsite']})).rows[0];
+  assert.equal(remaining.onsite_count,2);
+  assert.deepEqual(remaining.onsite_names,['Guest Three','Guest Two']);
   const repeated=await f.store.checkout({visitId:visit.id,approverId:b.id},{memberIds:[lead.id]});assert(repeated.already);assert.equal(repeated.members.find(m=>m.id===lead.id).checked_out_by,a.name);
   const [host,reception]=await Promise.all([f.store.checkout({visitId:visit.id,approverId:b.id},{memberIds:others.map(m=>m.id)}),f.store.checkout({visitId:visit.id},{memberIds:others.map(m=>m.id)},'Reception Operator')]);
   assert(host.complete&&reception.complete);const d=await f.store.detail(visit.id);assert.equal(d.audit.filter(a=>a.action==='visitors_checked_out').length,2);assert.equal(d.members.find(m=>m.id===lead.id).checked_out_by,a.name);

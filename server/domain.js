@@ -133,11 +133,11 @@ export function filters(input) {
   };
   const locations=list(input.offices,'office',3),attendance=list(input.attendance,'attendance',2);
   if(locations.some(v=>!offices.includes(v))||attendance.some(v=>!['onsite','out'].includes(v)))fail(400,'Invalid office or attendance filter.');
-  const statuses=list(input.statuses??(input.status?[input.status]:[]),'status',3),hosts=list(input.hosts,'host',20);
+  const statuses=list(input.statuses??(input.status?[input.status]:[]),'status',4),hosts=list(input.hosts,'host',20);
   const result = { from: input.from || '', to: input.to || '', statuses,hosts,offices:locations,attendance,search: String(input.search || '').slice(0, 100), poc: String(input.poc || '').slice(0, 100) };
   for (const key of ['from','to']) if (result[key] && (!/^\d{4}-\d{2}-\d{2}$/.test(result[key]) || !Number.isFinite(Date.parse(result[key])) || new Date(result[key]).toISOString().slice(0,10)!==result[key])) fail(400, 'Use valid dates.');
   if (result.from && result.to && result.from > result.to) fail(400, 'Start date must be on or before end date.');
-  if (statuses.some(value=>!['pending','approved','rejected'].includes(value))) fail(400, 'Invalid status filter.');
+  if (statuses.some(value=>!['pending','approved','rejected','awaiting_final'].includes(value))) fail(400, 'Invalid status filter.');
   return result;
 }
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
