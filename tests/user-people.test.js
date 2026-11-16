@@ -5,7 +5,7 @@ import { fixture,env } from './helpers.js';
 import { createApi } from '../server/api.js';
 import { personInput } from '../server/domain.js';
 import { sign } from '../server/security.js';
-import { recoveryUser,defaultPermissions } from '../src/permissions.js';
+import { recoveryUser } from '../src/permissions.js';
 
 const csrf='test-user-people-csrf';
 const cookie='srv_admin='+sign({purpose:'admin',csrf,exp:Date.now()+600000},env.SESSION_SECRET);
@@ -16,11 +16,11 @@ test('Super Admin can add existing hosts and fixed recipients using their author
  const f=await fixture();try{
   const app=createApi(f.store,env),before=await f.store.people();
   for(const [person,role] of [[f.people[0],'application_user'],[f.people[2],'admin']]){
-   const response=await save(app,{personId:person.id,name:'Forged browser name',email:'other@example.com',role,permissions:role==='application_user'?defaultPermissions('super_admin'):{manage_settings:false}});
+   const response=await save(app,{personId:person.id,name:'Forged browser name',email:'other@example.com',role,permissions:role==='application_user'?{manage_attendance:true,manage_users:true}:{manage_settings:false}});
    assert.equal(response.status,200,await response.clone().text());
    const account=await response.json();
    assert.equal(account.name,person.name);assert.equal(account.email,person.email);assert.equal(account.role,role);assert(account.active);assert(!account.google_linked);
-   assert(!account.permissions.manage_users);assert(!account.permissions.manage_settings);
+   assert(!account.permissions.manage_users);assert(!account.permissions.manage_settings);assert.equal(account.permissions.check_out_visitors,true);
    const audit=(await f.db.query("SELECT detail FROM audit WHERE action='application_user_saved' AND detail->>'userId'=$1",[account.id])).rows[0].detail;
    assert.equal(audit.sourcePersonId,person.id);assert.equal(audit.role,role);
    const identity=await f.store.authorizeGoogle({email:person.email,sub:'source-person-'+person.id});

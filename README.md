@@ -1,6 +1,6 @@
 # SRV Media Visitor Centre
 
-Vercel-ready visitor registration and management app, with Neon PostgreSQL records and n8n email/WhatsApp delivery. Verdana, SRV branding, responsive laptop/tablet/mobile layouts. The visitor form needs no login; management supports Google Workspace sign-in with Super Admin, Admin and read-only Application User roles, plus owner password recovery during setup.
+Vercel-ready visitor registration and management app, with Neon PostgreSQL records and n8n email/WhatsApp delivery. Verdana, SRV branding, responsive laptop/tablet/mobile layouts. The visitor form needs no login; management supports Google Workspace sign-in with Super Admin, Admin and Application User roles, plus owner password recovery during setup.
 
 See [APP-UPGRADE-SETUP.md](APP-UPGRADE-SETUP.md) for the office/group/checkout upgrade, private Google storage setup and the intentionally disabled OTP integration.
 
@@ -17,7 +17,7 @@ See [APP-UPGRADE-SETUP.md](APP-UPGRADE-SETUP.md) for the office/group/checkout u
 - Email actions open a secure confirmation/reason page. WhatsApp Approve acts on the verified sender; Reject sends a link to the same reason page. No decision is recorded by opening an email link alone.
 - Optional welcome email/WhatsApp immediately after form submission, before approval, with guest Wi-Fi and company/video links. WhatsApp to guests requires their form opt-in.
 - Dashboard, visitor search, inclusive IST date filters, multiple statuses/hosts with staged Clear/Cancel/OK controls, Reset all, CSV export, Excel export with audit history, and permanent visit history. Routine deletion is disabled; the old cleanup API cannot remove history. OK applies selections; Reset all clears draft and applied selections, dates, search and pagination. Exports use the same applied filters. Host filters include historical designation labels and unlisted names.
-- Google sign-in and an approved-user list with server-enforced roles. Super Admin chooses each Admin's permission checkboxes. Application Users see all visitor history read-only; exports require a separate permission. See [GOOGLE-LOGIN-SETUP.md](GOOGLE-LOGIN-SETUP.md) for the additive database migration, exact callback and first-master setup.
+- Google sign-in and an approved-user list with server-enforced roles. Super Admin chooses permissions per Admin or Application User. Application Users start with view access and can be granted specific actions, including a combined permission for visitor check-in and checkout. See [GOOGLE-LOGIN-SETUP.md](GOOGLE-LOGIN-SETUP.md) for the additive database migration, exact callback and first-master setup.
 - Office-based host filtering, company/designation, Individual/Group arrivals, per-member private Drive selfies when enabled, reception-assisted registration, personal host checkout links, per-member departure audit and an automatic Google Sheet copy. Visitor-year and all-time totals count people.
 - OTP generation and verification are prepared but disabled until the dedicated delivery workflow and incoming-router isolation are connected. No SMS.
 - n8n delivery outbox with immutable snapshots, safe claim tokens and explicit delivery results. Ambiguous sends are not automatically resent.

@@ -30,7 +30,7 @@ Google docs: [file-scoped authorization](https://developers.google.com/workspace
 
 ## Reception and checkout
 
-- Super Admin can delegate **Register and assist visitors**, **Record visitor departures**, and **View private visitor selfies** independently through an Admin account's permissions. Give reception View visitor history if they need to find a visit for checkout. Application User remains read-only.
+- Super Admin can delegate **Check in and check out visitors** and **View private visitor selfies** to any Admin or Application User. Enable **View dashboard and all visitor history** before granting either permission. Existing accounts with only one attendance action keep it until their access is edited.
 - Guests can register without WhatsApp verification and still request host approval. The visit is marked unverified. Reception can also assist using Register visitor. Once OTP is enabled, staff-assisted unverified registration records the operator and their reason.
 - Individual and Group registrations retain each name, photos when enabled, headcount, office, lead company/designation and the selected hosts. Only the lead phone can be verified. Registration counts as arrival, including visits later rejected.
 - Host arrival emails include a personal checkout link. After approval, hosts also receive a departure email request, and their response page links to checkout. Reception can record checkout from Visit information.

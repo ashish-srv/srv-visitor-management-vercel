@@ -44,9 +44,9 @@ To reuse a host or fixed recipient, open **Manage → Application Users → Add 
 | --- | --- |
 | Super Admin | All features; manages users, roles and permission checkboxes |
 | Admin | Super Admin selects their allowed actions; defaults to history, reports, hosts, settings and notification retries |
-| Application User | All visitor history, read-only; report downloads only if separately allowed by Super Admin |
+| Application User | View visitor history by default. Super Admin can grant specific permissions per account, including a single permission for check-in and checkout. |
 
-Admin checkboxes control viewing history, report downloads, host/fixed-recipient management, registration/messaging/welcome settings, notification retries and deletion. Only Super Admin can manage users and permissions. Application Users cannot receive write permissions. At least one active Google Super Admin is protected against deactivation/demotion. Emails cannot be changed on a linked account; deactivate the old account and add another email instead.
+Super Admin can set permissions for each Admin and Application User. The available actions include visitor history, report downloads, host management, registration and messaging settings, notification retries, visitor check-in and checkout, and private selfies. The combined check-in and checkout permission, selfies, reports and retries require visitor history access. Super Admin manages user accounts, roles and permissions.
 
 Permissions and active state are read from the database on every authenticated API request. Existing Google sessions therefore lose removed permissions immediately. Sign-in uses PKCE, signed state and nonce verification, Google's signed-token verification, verified email and hosted-domain checks, then a four-hour HttpOnly/Secure application session. Tokens and Google credentials are not stored in the browser bundle or audit history.
 

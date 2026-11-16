@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {fixture,env} from './helpers.js';
 import {createApi} from '../server/api.js';
 import {sign} from '../server/security.js';
-import {defaultPermissions,recoveryUser} from '../src/permissions.js';
+import {defaultPermissions,permissionsFor,recoveryUser} from '../src/permissions.js';
 
 const googleEnv={...env,GOOGLE_CLIENT_ID:'fictional.apps.googleusercontent.com',GOOGLE_CLIENT_SECRET:'fictional-google-secret',GOOGLE_ALLOWED_DOMAINS:'srvmedia.com'};
 function mockGoogle(payload={}){
@@ -47,13 +47,86 @@ test('Admin permissions are read fresh for every API request, cannot grant thems
   await f.store.saveAppUser({...saved,active:false},recoveryUser());assert.equal((await app(new Request(env.APP_URL+'/api/session',{headers}))).status,401);
  }finally{await f.close();}
 });
-test('the last Google Super Admin is protected, read-only roles cannot gain write permissions, and password recovery can be disabled',async()=>{
+test('the last Google Super Admin is protected and password recovery can be disabled',async()=>{
  const f=await fixture();try{
   const master=await f.store.saveAppUser({email:'master@srvmedia.com',role:'super_admin'},recoveryUser());
   await assert.rejects(f.store.saveAppUser({...master,active:false},recoveryUser()),/at least one active/);
-  const reader=await f.store.saveAppUser({email:'reader@srvmedia.com',role:'application_user',permissions:defaultPermissions('super_admin')},recoveryUser());assert(reader.permissions.export_visits);assert(!reader.permissions.manage_people);assert(!reader.permissions.manage_users);
   const app=createApi(f.store,{...googleEnv,DISABLE_PASSWORD_LOGIN:'true'});
   const response=await app(new Request(env.APP_URL+'/api/login',{method:'POST',headers:{origin:env.APP_URL},body:JSON.stringify({password:env.ADMIN_PASSWORD})}));assert.equal(response.status,403);
   const legacy='srv_admin='+sign({purpose:'admin',csrf:'test',exp:Date.now()+60000},env.SESSION_SECRET);assert.equal((await app(new Request(env.APP_URL+'/api/session',{headers:{cookie:legacy}}))).status,401);
  }finally{await f.close();}
+});
+
+
+test('Super Admin grants and revokes both attendance actions for an Application User with one setting',async()=>{
+ const f=await fixture();
+ try{
+  const saved=await f.store.saveAppUser({email:'reception@srvmedia.com',role:'application_user'},recoveryUser());
+  assert.deepEqual(saved.permissions,defaultPermissions('application_user'));
+  const sub='reception-sub',csrf='reception-csrf';
+  await f.store.authorizeGoogle({email:saved.email,sub});
+  const stamp=Date.now()+600000;
+  const userToken=sign({purpose:'admin',provider:'google',userId:saved.id,sub,hostedDomain:'srvmedia.com',csrf,exp:stamp},env.SESSION_SECRET);
+  const masterToken=sign({purpose:'admin',csrf,exp:stamp},env.SESSION_SECRET);
+  const app=createApi(f.store,googleEnv);
+  const request=(path,{token=userToken,method='GET',body}={})=>app(new Request(env.APP_URL+path,{
+   method,headers:{cookie:'srv_admin='+token,origin:env.APP_URL,'x-csrf-token':csrf,'content-type':'application/json'},
+   ...(body?{body:JSON.stringify(body)}:{})
+  }));
+  const configure=async permissions=>{
+   const response=await request('/api/admin/users',{token:masterToken,method:'PUT',body:{...saved,permissions}});
+   assert.equal(response.status,200,await response.clone().text());
+   return response.json();
+  };
+  const registration={...f.input(),company:'Example',designation:'Guest',privacyConsent:true};
+  const {visit,detail}=await f.created();
+  const checkout=()=>request('/api/admin/checkout',{method:'POST',body:{visitId:visit.id,memberIds:[detail.members[0].id]}});
+  assert.equal((await request('/api/admin/register',{method:'POST',body:registration})).status,403);
+  assert.equal((await checkout()).status,403);
+
+  const missingHistory=await configure({view_visits:false,manage_attendance:true});
+  assert.equal(missingHistory.permissions.manage_attendance,false);
+  assert.equal(missingHistory.permissions.register_visitors,false);
+  assert.equal(missingHistory.permissions.check_out_visitors,false);
+
+  const checkInOnly=await configure({view_visits:false,register_visitors:true,check_out_visitors:false,manage_users:true});
+  assert.equal(checkInOnly.role,'application_user');
+  assert.equal(checkInOnly.permissions.register_visitors,true);
+  assert.equal(checkInOnly.permissions.check_out_visitors,false);
+  assert.equal(checkInOnly.permissions.manage_attendance,null);
+  assert.equal(checkInOnly.permissions.manage_users,false);
+  assert.equal((await request('/api/admin/visits')).status,403);
+  assert.equal((await checkout()).status,403);
+  assert.equal((await request('/api/admin/register',{method:'POST',body:registration})).status,201);
+  const assisted=(await f.store.list({})).rows.find(row=>row.registered_by===saved.email);
+  assert(assisted);
+
+  const savedLegacy=await configure({...checkInOnly.permissions,manage_settings:true});
+  assert.equal(savedLegacy.permissions.register_visitors,true);
+  assert.equal(savedLegacy.permissions.check_out_visitors,false);
+
+  const both=await configure({view_visits:true,manage_attendance:true,manage_users:true});
+  assert.equal(both.permissions.manage_attendance,true);
+  assert.equal(both.permissions.register_visitors,true);
+  assert.equal(both.permissions.check_out_visitors,true);
+  assert.equal((await request('/api/admin/register',{method:'POST',body:{...registration,requestKey:f.input().requestKey}})).status,201);
+  assert.equal((await request('/api/admin/settings')).status,403);
+  assert.equal((await request('/api/admin/users',{method:'PUT',body:{...saved,role:'super_admin'}})).status,403);
+  const confirmed=await checkout();
+  assert.equal(confirmed.status,200,await confirmed.clone().text());
+  assert.equal((await confirmed.json()).members[0].checked_out_by,saved.email);
+
+  await configure({view_visits:true,manage_attendance:false,register_visitors:true,check_out_visitors:true});
+  assert.equal((await request('/api/admin/register',{method:'POST',body:registration})).status,403);
+  assert.equal((await checkout()).status,403,'an existing session loses revoked checkout access immediately');
+ }finally{await f.close();}
+});
+
+test('Super Admin can assign every operational permission to either role and retains exclusive user administration',()=>{
+ const requested=defaultPermissions('super_admin');
+ for(const role of ['application_user','admin']){
+  const assigned=permissionsFor(role,requested);
+  assert.equal(assigned.manage_users,false);
+  for(const key of Object.keys(requested).filter(key=>key!=='manage_users')) assert.equal(assigned[key],true,key);
+ }
 });
