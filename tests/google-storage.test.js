@@ -188,3 +188,22 @@ test('a real noisy Safari-sized PNG passes the complete photo API and is saved a
   const row=(await f.db.query('SELECT file_id,visitor_name FROM visitor_uploads WHERE id=$1',[result.id])).rows[0];assert.equal(row.file_id,'safari-private-photo');assert.equal(row.visitor_name,'Safari Visitor');
  }finally{await f.close();}
 });
+
+
+test('direct photo upload and a lost registration response recover one visit with one set of notifications',async()=>{
+ const f=await fixture();try{
+  await connect(f);
+  const storage=createGoogleStorage(f.db,storageEnv,{storageClientFactory:client,fetch:async()=>Response.json({id:'retry-drive-file'})});
+  const app=createApi(f.store,env,{storage}),input={...f.input(),company:'Example',designation:'Guest',privacyConsent:true};
+  const photo=await sharp({create:{width:640,height:480,channels:3,background:'#776655'}}).jpeg().toBuffer();
+  const post=(path,body)=>app(new Request(env.APP_URL+path,{method:'POST',headers:{origin:env.APP_URL,'content-type':'application/json'},body:JSON.stringify(body)}));
+  const upload=await post('/api/public/photos',{requestKey:input.requestKey,phone:input.phone,privacyConsent:true,memberId:input.requestKey,name:input.name,photoData:'data:image/jpeg;base64,'+photo.toString('base64')});
+  assert.equal(upload.status,200);input.photoIds=[(await upload.json()).id];
+  const first=await post('/api/public/visits',input);assert.equal(first.status,201);
+  const jobsBefore=(await f.db.query('SELECT count(*) FROM jobs')).rows[0].count;
+  const retry=await post('/api/public/visits',input);assert.equal(retry.status,201);
+  const original=await first.json(),recovered=await retry.json();assert.equal(original.reference,recovered.reference);assert.equal(recovered.repeated,true);
+  assert.equal((await f.store.list({},1,true)).total,1);assert.equal((await f.db.query('SELECT count(*) FROM jobs')).rows[0].count,jobsBefore);
+  assert.equal((await f.db.query("SELECT count(*) FROM audit WHERE action='visitor_checked_in'")).rows[0].count,1);
+ }finally{await f.close();}
+});

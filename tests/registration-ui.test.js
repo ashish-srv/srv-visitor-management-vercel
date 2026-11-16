@@ -6,8 +6,8 @@ import {jsxModule} from './jsx-loader.js';
 const dom=new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>',{url:'https://reception.example/'});
 globalThis.window=dom.window;globalThis.document=dom.window.document;globalThis.HTMLElement=dom.window.HTMLElement;globalThis.Node=dom.window.Node;globalThis.location=dom.window.location;globalThis.IS_REACT_ACT_ENVIRONMENT=true;
 const {createRoot}=await import('react-dom/client'),{default:RegistrationPanel}=await jsxModule('RegistrationForm.jsx'),{CheckoutMembers}=await jsxModule('Checkout.jsx'),h=React.createElement;
-const change=(node,value)=>act(()=>{Object.getOwnPropertyDescriptor(node instanceof window.HTMLSelectElement?window.HTMLSelectElement.prototype:window.HTMLInputElement.prototype,'value').set.call(node,value);node.dispatchEvent(new window.Event(node instanceof window.HTMLSelectElement?'change':'input',{bubbles:true}));});
-const field=label=>[...document.querySelectorAll('label.field')].find(l=>l.querySelector('span')?.textContent.startsWith(label))?.querySelector('input,select');
+const change=(node,value)=>act(()=>{Object.getOwnPropertyDescriptor(node instanceof window.HTMLSelectElement?window.HTMLSelectElement.prototype:node instanceof window.HTMLTextAreaElement?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype,'value').set.call(node,value);node.dispatchEvent(new window.Event(node instanceof window.HTMLSelectElement?'change':'input',{bubbles:true}));});
+const field=label=>[...document.querySelectorAll('label.field')].find(l=>l.querySelector('span')?.textContent.startsWith(label))?.querySelector('input,select,textarea');
 const click=text=>act(async()=>{[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===text).click();});
 const config={enabled:true,officeName:'SRV Media',offices:['Pune','Kolkata','Delhi'],whatsappEnabled:true,otpEnabled:false,selfiesAvailable:false,selfiesRequired:false,pocs:[{id:'pune-id',name:'Pune Host',designation:'Director',offices:['Pune']},{id:'kolkata-id',name:'Kolkata Host',offices:['Kolkata']},{id:'legacy-id',name:'All Office Host',offices:[]}]};
 test('registration defaults to India, filters hosts by office and adds named group members without submitting',async()=>{
@@ -33,7 +33,7 @@ test('selfie registration identifies failed stages, reuses a saved photo on retr
  const api=async(path,body)=>{
   calls.push({path,body});
   if(path==='/public/config')return {...config,selfiesAvailable:true};
-  if(path==='/public/photos/prepare')return {token:'test-upload-grant'};
+  if(path==='/public/photos/prepare')throw new Error('This old permission endpoint is unavailable.');
   if(path==='/public/photos'){if(++photoCalls===1)throw new Error('The upload is too large. Please take the photo again.');return{id:'saved-photo',name:body.name,size:1000};}
   if(path==='/public/visits'){if(++visitCalls===1)throw new Error('The request timed out. Please retry.');return{reference:'VIS-PHOTO-RETRY'};}
   throw new Error('Unexpected request '+path);
@@ -45,17 +45,19 @@ test('selfie registration identifies failed stages, reuses a saved photo on retr
  const root=createRoot(document.getElementById('root'));
  try{
   await act(async()=>root.render(h(RegistrationPanel,{api})));
-  await change(field('Full name'),'Phone Visitor');await change(field('Email address'),'visitor@example.com');await change(field('Lead visitor mobile'),'9999999999');await change(field('Company name'),'Example');await change(field('Designation'),'Guest');await change(field('Someone not listed?'),'Test Host');
+  await change(field('Full name'),'Phone Visitor');await change(field('Email address'),'visitor@example.com');await change(field('Lead visitor mobile'),'9999999999');await change(field('Company name'),'Example');await change(field('Designation'),'Guest');await change(field('Someone not listed?'),'Test Host');await change(field('Purpose of visit'),'Meeting');
   await act(()=>document.querySelector('.consent input').click());
   const file=document.querySelector('input[type=file]');Object.defineProperty(file,'files',{value:[new window.File(['test-photo'],'photo.jpg',{type:'image/jpeg'})]});
   await act(async()=>file.dispatchEvent(new window.Event('change',{bubbles:true})));
   assert(document.querySelector('.selfie-preview img').src.startsWith('data:image/jpeg;'));
   const submit=()=>act(async()=>document.querySelector('form').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true})));
-  await submit();assert.match(document.querySelector('[role=alert]').textContent,/Saving photo 1 of 1: The upload is too large/);
-  await submit();assert.match(document.querySelector('[role=alert]').textContent,/Registering your visit: The request timed out/);
-  await submit();assert(document.body.textContent.includes('VIS-PHOTO-RETRY'));
+  await submit();assert.match(document.querySelector('[role=alert]').textContent,/Saving photo 1 of 1: The upload is too large/);assert.equal(field('Full name').value,'Phone Visitor');assert(document.querySelector('.selfie-preview img'));assert.equal(visitCalls,0);
+  await change(field('Company name'),'');await click('Retry submission');assert.equal(photoCalls,1,'retry validates required fields before attempting another upload');assert(document.querySelector('.selfie-preview img'));
+  await change(field('Company name'),'Example');await click('Retry submission');assert.match(document.querySelector('[role=alert]').textContent,/Registering your visit: The request timed out/);assert(document.querySelector('fieldset').disabled);
+  await click('Retry registration');assert(document.body.textContent.includes('VIS-PHOTO-RETRY'));assert(!calls.some(call=>call.path==='/public/photos/prepare'));
   assert.equal(photoCalls,2,'the successfully saved photo is reused after the registration timeout');
   const requests=calls.filter(c=>c.path==='/public/visits');assert.equal(requests.length,2);assert.equal(requests[0].body.requestKey,requests[1].body.requestKey);
+  assert.deepEqual(requests[0].body,requests[1].body);
   for(const {body} of requests){assert.deepEqual(body.photoIds,['saved-photo']);assert(!JSON.stringify(body).includes('data:image'));}
  }finally{
   await act(async()=>root.unmount());globalThis.createImageBitmap=previous.bitmap;window.HTMLCanvasElement.prototype.getContext=previous.context;window.HTMLCanvasElement.prototype.toDataURL=previous.data;

@@ -20,6 +20,10 @@ function Selfie({name,value,onChange,disabled,onPreparing}){
 }
 export default function RegistrationPanel({api,assisted=false}){
  const [config,setConfig]=useState(null),[form,setForm]=useState(blank),[error,setError]=useState(''),[busy,setBusy]=useState(false),[progress,setProgress]=useState(''),[done,setDone]=useState(null),[photos,setPhotos]=useState({}),[uploaded,setUploaded]=useState({}),[preparingPhotos,setPreparingPhotos]=useState({});
+ const submitting = useRef(false);
+ const formElement = useRef(null);
+ const [retryVisit, setRetryVisit] = useState(null);
+ const [submissionFailed, setSubmissionFailed] = useState(false);
  const [challenge,setChallenge]=useState(null),[code,setCode]=useState(''),[proof,setProof]=useState(''),[otpBusy,setOtpBusy]=useState(false),[verificationConsent,setVerificationConsent]=useState(false),[verifiedPhone,setVerifiedPhone]=useState(''),[resendAt,setResendAt]=useState(0),[clock,setClock]=useState(Date.now());
  useEffect(()=>{api('/public/config').then(setConfig).catch(e=>setError(e.message));},[api]);
  useEffect(()=>{if(!resendAt)return;const t=setInterval(()=>setClock(Date.now()),1000);return()=>clearInterval(t);},[resendAt]);
@@ -31,17 +35,61 @@ export default function RegistrationPanel({api,assisted=false}){
  function rename(id,name){if(id===form.requestKey)set('name',name);else set('members',form.members.map(m=>m.id===id?{...m,name}:m));setPhoto(id,'');}
  async function sendOtp(){setOtpBusy(true);setError('');try{const r=await api('/public/phone/send',{phone:number,requestKey:form.requestKey,consent:verificationConsent});setChallenge(r);setCode('');setResendAt(Date.now()+r.resendAfter*1000);}catch(e){setError(e.message);}finally{setOtpBusy(false);}}
  async function verifyOtp(){setOtpBusy(true);setError('');try{const r=await api('/public/phone/verify',{phone:number,requestKey:form.requestKey,challengeId:challenge.challengeId,code});setProof(r.proof);setVerifiedPhone(number);if(r.profile)setForm(f=>({...f,...r.profile}));}catch(e){setError(e.message);}finally{setOtpBusy(false);}}
- async function submit(e){e.preventDefault();if(Object.values(preparingPhotos).some(Boolean))return;setBusy(true);setError('');setProgress('');let stage='';try{
-  if(!form.pocIds.length&&!form.other.trim())throw new Error('Select at least one host or enter an unlisted name.');
-  if(config.selfiesRequired&&all.some(m=>!photos[m.id]))throw new Error('Capture a selfie for every visitor.');
-  let saved={...uploaded};const pending=all.filter(m=>photos[m.id]&&(!saved[m.id]||saved[m.id].name!==m.name));
-  if(pending.length){stage='Preparing photo upload';setProgress('Preparing photo upload…');const grant=await api('/public/photos/prepare',{requestKey:form.requestKey,phone:number,privacyConsent:form.privacyConsent,assisted});
-   for(let i=0;i<pending.length;i++){const m=pending[i];stage=`Saving photo ${i+1} of ${pending.length}`;setProgress(stage+'…');const photoData=await prepareSelfieUpload(photos[m.id]);if(photoData!==photos[m.id])setPhotos(p=>({...p,[m.id]:photoData}));const r=await api('/public/photos',{token:grant.token,memberId:m.id,name:m.name,photoData});saved[m.id]=r;setUploaded({...saved});}}
-  stage='Registering your visit';setProgress(stage+'…');const result=await api(assisted?'/admin/register':'/public/visits',{...form,phone:number,verificationProof:verified?proof:'',photoIds:all.map(m=>saved[m.id]?.id).filter(Boolean)});setDone(result);
- }catch(e){setError((stage?stage+': ':'')+e.message);}finally{setBusy(false);setProgress('');}}
- function reset(){setPreparingPhotos({});setForm(blank());setPhotos({});setUploaded({});setDone(null);setProof('');setChallenge(null);setCode('');setError('');setVerificationConsent(false);setResendAt(0);}
+ async function submit(event) {
+  event?.preventDefault();
+  if (submitting.current || Object.values(preparingPhotos).some(Boolean)) return;
+  if (!retryVisit && !formElement.current?.reportValidity()) return;
+  submitting.current = true;
+  setBusy(true);
+  setError('');
+  setSubmissionFailed(false);
+  let stage = '';
+  try {
+   let payload = retryVisit;
+   if (!payload) {
+    if (!form.pocIds.length && !form.other.trim()) throw new Error('Select at least one host or enter an unlisted name.');
+    if (config.selfiesRequired && all.some(member => !photos[member.id])) throw new Error('Capture a selfie for every visitor.');
+    const saved = {...uploaded};
+    const pending = all.filter(member => photos[member.id] && (!saved[member.id] || saved[member.id].name !== member.name));
+    for (let i = 0; i < pending.length; i++) {
+     const member = pending[i];
+     stage = `Saving photo ${i + 1} of ${pending.length}`;
+     setProgress(stage + '…');
+     const photoData = await prepareSelfieUpload(photos[member.id]);
+     if (photoData !== photos[member.id]) setPhotos(previous => ({...previous, [member.id]:photoData}));
+     const photo = await api('/public/photos', {
+      requestKey:form.requestKey, phone:number, privacyConsent:form.privacyConsent, assisted,
+      memberId:member.id, name:member.name, photoData
+     });
+     saved[member.id] = photo;
+     setUploaded({...saved});
+    }
+    payload = {...form, phone:number, verificationProof:verified ? proof : '', photoIds:all.map(member => saved[member.id]?.id).filter(Boolean)};
+   }
+   stage = 'Registering your visit';
+   setProgress(stage + '…');
+   // Keep exactly this payload until an uncertain response has been resolved.
+   setRetryVisit(payload);
+   try {
+    const result = await api(assisted ? '/admin/register' : '/public/visits', payload);
+    setRetryVisit(null);
+    setDone(result);
+   } catch (error) {
+    if (error.status >= 400 && error.status < 500 && error.status !== 408) setRetryVisit(null);
+    throw error;
+   }
+  } catch (error) {
+   setError((stage ? stage + ': ' : '') + error.message);
+   setSubmissionFailed(true);
+  } finally {
+   submitting.current = false;
+   setBusy(false);
+   setProgress('');
+  }
+ }
+ function reset(){setRetryVisit(null);setSubmissionFailed(false);setPreparingPhotos({});setForm(blank());setPhotos({});setUploaded({});setDone(null);setProof('');setChallenge(null);setCode('');setError('');setVerificationConsent(false);setResendAt(0);}
  const options=(config?.pocs||[]).filter(p=>!p.offices?.length||p.offices.includes(form.office)).map(p=>({value:p.id,label:label(p),searchText:p.department||'',person:p}));
- return <div className={'registration-panel '+(assisted?'assisted-registration':'')}>{done?<div className="success-screen"><div className="success-icon"><Check size={36}/></div><span className="eyebrow">CHECK-IN COMPLETE</span><h2>Welcome, {form.name.split(' ')[0]}.</h2><p>Your {form.registrationType==='group'?'group visit':'visit'} to our {form.office} office is registered. We’ve queued the host approval requests.</p><div className="reference"><small>YOUR VISIT REFERENCE</small><strong>{done.reference}</strong><span>{all.length} visitor{all.length>1?'s':''} · {verified?'Lead phone verified':'Phone unverified'}</span></div><p>We’ll send the host’s response separately. Thank you for visiting SRV Media.</p><button className="button primary wide" onClick={reset}>Register another visit <ArrowRight size={17}/></button></div>:<><div className="card-heading"><div><span className="eyebrow">LET’S GET YOU CHECKED IN</span><h2>{assisted?'Reception registration':'Visitor registration'}</h2></div></div><Notice error>{error}</Notice>{config&&!config.enabled&&<Notice error>Registration is closed. Please contact your host.</Notice>}<form onSubmit={submit}><fieldset disabled={busy||!config?.enabled} className="registration-fields"><div className="form-grid"><Field label="Office visiting" required><select value={form.office} onChange={e=>set('office',e.target.value)}>{(config?.offices||['Pune','Kolkata','Delhi']).map(v=><option key={v}>{v}</option>)}</select></Field><Field label="Registration type" required><select value={form.registrationType} onChange={e=>{set('registrationType',e.target.value);if(e.target.value==='individual')set('members',[]);else if(!form.members.length)set('members',[{id:crypto.randomUUID(),name:''}]);}}><option value="individual">Individual</option><option value="group">Group</option></select></Field></div>
+ return <div className={'registration-panel '+(assisted?'assisted-registration':'')}>{done?<div className="success-screen"><div className="success-icon"><Check size={36}/></div><span className="eyebrow">CHECK-IN COMPLETE</span><h2>Welcome, {form.name.split(' ')[0]}.</h2><p>Your {form.registrationType==='group'?'group visit':'visit'} to our {form.office} office is registered. We’ve queued the host approval requests.</p><div className="reference"><small>YOUR VISIT REFERENCE</small><strong>{done.reference}</strong><span>{all.length} visitor{all.length>1?'s':''} · {verified?'Lead phone verified':'Phone unverified'}</span></div><p>We’ll send the host’s response separately. Thank you for visiting SRV Media.</p><button className="button primary wide" onClick={reset}>Register another visit <ArrowRight size={17}/></button></div>:<><div className="card-heading"><div><span className="eyebrow">LET’S GET YOU CHECKED IN</span><h2>{assisted?'Reception registration':'Visitor registration'}</h2></div></div><Notice error>{error}</Notice>{submissionFailed&&<div className="notice" role="status"><p>{retryVisit?'The registration result could not be confirmed. Retry with the saved details to recover the same visit reference.':'Your details and captured photos are still here. Retry when the connection is available.'}</p><button type="button" className="button primary" disabled={busy} onClick={()=>submit()}>{retryVisit?'Retry registration':'Retry submission'}</button></div>}{config&&!config.enabled&&<Notice error>Registration is closed. Please contact your host.</Notice>}<form ref={formElement} onSubmit={submit}><fieldset disabled={busy||!!retryVisit||!config?.enabled} className="registration-fields"><div className="form-grid"><Field label="Office visiting" required><select value={form.office} onChange={e=>set('office',e.target.value)}>{(config?.offices||['Pune','Kolkata','Delhi']).map(v=><option key={v}>{v}</option>)}</select></Field><Field label="Registration type" required><select value={form.registrationType} onChange={e=>{set('registrationType',e.target.value);if(e.target.value==='individual')set('members',[]);else if(!form.members.length)set('members',[{id:crypto.randomUUID(),name:''}]);}}><option value="individual">Individual</option><option value="group">Group</option></select></Field></div>
  <div className="phone-grid"><Field label="Country code" required><div className="country-code-select india-default">{form.country==='91'&&<svg className="country-flag" viewBox="0 0 30 20" role="img" aria-label="India flag"><rect width="30" height="20" fill="#fff"/><rect width="30" height="6.667" fill="#ff9933"/><rect y="13.333" width="30" height="6.667" fill="#138808"/><circle cx="15" cy="10" r="2.6" fill="none" stroke="#000080" strokeWidth=".6"/><circle cx="15" cy="10" r=".6" fill="#000080"/></svg>}<select aria-label="Country calling code" value={form.country} onChange={e=>set('country',e.target.value)}>{[['91','+91 India'],['1','+1 United States / Canada'],['44','+44 United Kingdom'],['971','+971 UAE'],['61','+61 Australia'],['65','+65 Singapore'],['other','Other country']].map(([v,l])=><option value={v} key={v}>{l}</option>)}</select></div></Field><Field label="Lead visitor mobile" required inputMode="tel" autoComplete="tel-national" value={form.mobile} pattern="[0-9 ()-]{4,20}" onChange={e=>set('mobile',e.target.value)}/></div>{form.country==='other'&&<Field label="Country calling code" required value={form.dial} pattern="[1-9][0-9]{0,2}" onChange={e=>set('dial',e.target.value)}/>}
  {config?.otpEnabled?<section className="verification-panel"><strong><ShieldCheck size={17}/> {verified?'Lead mobile verified':'Verify lead visitor mobile'}</strong>{!verified&&<><p>The visitor can enter the code here or tell reception. This verifies the lead mobile only.</p><label className="check-label"><input type="checkbox" checked={verificationConsent} onChange={e=>setVerificationConsent(e.target.checked)}/> Send a WhatsApp verification code to this number.</label><button type="button" className="button small" disabled={otpBusy||!verificationConsent||clock<resendAt} onClick={sendOtp}>{clock<resendAt?`Resend in ${Math.ceil((resendAt-clock)/1000)}s`:challenge?'Resend code':'Send code'}</button>{challenge&&<div className="otp-input"><Field label="Six-digit code" value={code} inputMode="numeric" maxLength={6} autoComplete="one-time-code" onChange={e=>setCode(e.target.value.replace(/\D/g,''))}/><button type="button" className="button primary" disabled={otpBusy||code.length!==6} onClick={verifyOtp}>Verify</button></div>}{!assisted&&<p>WhatsApp verification is optional. You can still register and request host approval.</p>}</>}{verified&&<p>You may review the prefilled details below. Companions remain unverified.</p>}</section>:<p className="small-text muted">Phone verification is currently unavailable. This visit will be recorded as unverified.</p>}
  {assisted&&!verified&&<Field label="Reason for unverified registration" required={config?.otpEnabled} value={form.unverifiedReason} minLength={config?.otpEnabled?5:undefined} maxLength={300} placeholder="For example: visitor does not use WhatsApp" onChange={e=>set('unverifiedReason',e.target.value)}/>}

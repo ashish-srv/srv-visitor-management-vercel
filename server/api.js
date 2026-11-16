@@ -84,6 +84,19 @@ async function inbound(message,store,env) {
 
 export function createApi(store, env = process.env, dependencies = {}) {
   const storage=dependencies.storage||store.googleStorage;
+  async function authorizePhotoUpload(request, body) {
+    const number = phone(body.phone);
+    if (!isUuid(body.requestKey) || !number || body.privacyConsent !== true) {
+      fail(400, 'Enter your mobile number and acknowledge the visitor privacy notice before taking photos.');
+    }
+    if (!(await store.settings()).enabled) fail(503, 'Visitor registration is closed.');
+    if (body.assisted) {
+      const current = await session(request, env, store, true);
+      if (!hasPermission(current.user, 'register_visitors')) fail(403, 'Reception access is required.');
+    }
+    if (!(await storage.status()).connected) fail(503, 'Google Drive photo storage has not been connected.');
+    return {purpose:'visitor_photos', requestKey:body.requestKey, exp:Date.now() + 1800000};
+  }
   const background=()=>{
     if(!storage||!dependencies.background)return;
     dependencies.background(storage.sync().catch(()=>{}));
@@ -129,18 +142,18 @@ export function createApi(store, env = process.env, dependencies = {}) {
       if(path==='/api/public/photos/prepare'&&method==='POST'){
         requireOrigin(request,new URL(env.APP_URL).origin);
         await store.rateLimit('photo-grant:'+ipKey(request,env.SESSION_SECRET),10,600);
-        const b=await parse(request),number=phone(b.phone);
-        if(!isUuid(b.requestKey)||!number||b.privacyConsent!==true)fail(400,'Enter your mobile number and acknowledge the visitor privacy notice before taking photos.');
-        if(!(await store.settings()).enabled)fail(503,'Visitor registration is closed.');
-        if(b.assisted){const current=await session(request,env,store,true);if(!hasPermission(current.user,'register_visitors'))fail(403,'Reception access is required.');}
-        if(!(await storage.status()).connected)fail(503,'Google Drive photo storage has not been connected.');
-        return json({token:sign({purpose:'visitor_photos',requestKey:b.requestKey,exp:Date.now()+1800000},env.SESSION_SECRET)});
+        const claim = await authorizePhotoUpload(request, await parse(request));
+        return json({token:sign(claim, env.SESSION_SECRET)});
       }
-      if(path==='/api/public/photos'&&method==='POST'){
-        requireOrigin(request,new URL(env.APP_URL).origin);
-        await store.rateLimit('photos:'+ipKey(request,env.SESSION_SECRET),60,600);
-        const b=await parse(request,VISITOR_PHOTO_BODY_LIMIT),claim=verify(b.token,env.SESSION_SECRET,'visitor_photos');
-        return json(await storage.upload(b,claim));
+      if (path === '/api/public/photos' && method === 'POST') {
+        requireOrigin(request, new URL(env.APP_URL).origin);
+        await store.rateLimit('photos:' + ipKey(request, env.SESSION_SECRET), 60, 600);
+        const body = await parse(request, VISITOR_PHOTO_BODY_LIMIT);
+        // Older open forms still supply a signed grant. New forms validate consent here.
+        const claim = body.token
+          ? verify(body.token, env.SESSION_SECRET, 'visitor_photos')
+          : await authorizePhotoUpload(request, body);
+        return json(await storage.upload(body, claim));
       }
       if (path === '/api/public/visits' && method === 'POST') {
         requireOrigin(request,new URL(env.APP_URL).origin);

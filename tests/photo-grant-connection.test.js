@@ -66,3 +66,25 @@ test('an explicitly aborted request is not retried',async()=>{
   await assert.rejects(fetchWithConnectionError('/api/public/photos/prepare',{...options,signal:controller.signal}),/connection to the app was interrupted/);assert.equal(mock.sent.length,0);
  });
 });
+
+
+test('a registration request that never responds times out and permits an explicit retry',async t=>{
+ const previous=globalThis.fetch;
+ t.mock.timers.enable({apis:['setTimeout']});
+ let aborted=false;
+ globalThis.fetch=async(url,options)=>new Promise((resolve,reject)=>{
+  options.signal.addEventListener('abort',()=>{aborted=true;reject(new DOMException('Aborted','AbortError'));},{once:true});
+ });
+ try{
+  const request=fetchWithConnectionError('/api/public/visits',options);
+  const rejected=assert.rejects(request,error=>error.code==='request_timeout'&&/details are still in this form/.test(error.message));
+  t.mock.timers.tick(45000);await rejected;assert(aborted);
+ }finally{globalThis.fetch=previous;t.mock.timers.reset();}
+});
+
+test('a connection lost while reading the registration response retains an uncertain result for retry',async()=>{
+ const previous=globalThis.fetch;
+ globalThis.fetch=async()=>({status:201,text:async()=>{throw new TypeError('Load failed');}});
+ try{await assert.rejects(fetchWithConnectionError('/api/public/visits',options),error=>error.code==='connection_interrupted'&&!error.status);}
+ finally{globalThis.fetch=previous;}
+});

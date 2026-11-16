@@ -17,11 +17,12 @@ export async function readApiResponse(response) {
 }
 
 
-function retryablePhotoGrant(url, options) {
-  if (typeof url !== 'string' || (options.method || 'GET').toUpperCase() !== 'POST' || typeof options.body !== 'string' || options.signal?.aborted) return false;
+function registrationPath(url, options) {
+  if (typeof url !== 'string' || (options.method || 'GET').toUpperCase() !== 'POST' || typeof options.body !== 'string' || options.signal?.aborted) return '';
   const base = new URL(globalThis.location?.href || 'https://same-origin.invalid/');
   const target = new URL(url, base);
-  return target.origin === base.origin && target.pathname === '/api/public/photos/prepare';
+  if (target.origin !== base.origin) return '';
+  return ['/api/public/photos/prepare', '/api/public/photos', '/api/public/visits', '/api/admin/register'].includes(target.pathname) ? target.pathname : '';
 }
 
 function photoGrantWithXhr(url, options) {
@@ -52,15 +53,39 @@ function photoGrantWithXhr(url, options) {
 }
 
 export async function fetchWithConnectionError(url, options = {}) {
-  const retryable = retryablePhotoGrant(url, options);
+  const path = registrationPath(url, options);
+  const retryable = path === '/api/public/photos/prepare';
+  const controller = path ? new AbortController() : null;
+  const abort = () => controller?.abort(options.signal?.reason);
+  let timedOut = false;
+  const timer = controller ? setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 45000) : null;
+  options.signal?.addEventListener('abort', abort, {once:true});
   try {
-    return await fetch(url, retryable ? {...options, cache:'no-store'} : options);
+    const requestOptions = path ? {...options, signal:controller.signal, cache:'no-store'} : options;
+    const response = await fetch(url, requestOptions);
+    if (!path) return response;
+    // Include reading the response body in the deadline. Safari can lose the connection here too.
+    const text = await response.text();
+    return new Response(response.status === 204 ? null : text, {
+      status:response.status, statusText:response.statusText, headers:response.headers
+    });
   } catch (cause) {
     // This endpoint only issues permission; repeating it uploads no photo and creates no visit.
     if (retryable && !options.signal?.aborted && typeof globalThis.XMLHttpRequest === 'function') {
       await new Promise(resolve => setTimeout(resolve, 250));
-      try { return await photoGrantWithXhr(url, options); } catch { /* Keep the original network failure below. */ }
+      try { return await photoGrantWithXhr(url, options); } catch { /* Return the network error below. */ }
     }
-    throw new Error('The connection to the app was interrupted. Please check your internet connection and try again.', {cause});
+    const message = timedOut
+      ? 'The request timed out. Your details are still in this form. Please retry.'
+      : 'The connection to the app was interrupted. Please check your internet connection and try again.';
+    const error = new Error(message, {cause});
+    error.code = timedOut ? 'request_timeout' : 'connection_interrupted';
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', abort);
   }
 }
