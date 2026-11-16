@@ -48,3 +48,32 @@ Meta usage and n8n hosting have their own costs and limits. Vercel hosting does 
 If workflow 01 was previously imported with Gmail OAuth, import the updated `01-delivery.json` inactive and select your existing SMTP credential on `Send email via SMTP`. Preserve the app URL, webhook path and Reception/Meta credential selections. Deactivate the previous delivery workflow before activating the replacement so its webhook and recovery schedule cannot send twice. Workflow 02's WhatsApp logic is unchanged by the SMTP switch.
 
 For older reception database upgrades, pause registration/delivery, apply `db/002-host-only-approvals.sql` and `db/003-host-profiles.sql`, update the app, and re-import/reconfigure workflows 01/02. Keep their production webhook paths and configured Header Auth credentials. Confirm outcome templates have four body variables and the fixed-recipient arrival template has six body variables with no buttons. Resume only after controlled tests. Adding Workflow 03 alone needs no SQL migration, changes to workflows 01/02 or additional Vercel environment variables. Follow its separate test/review steps before switching Meta's callback.
+
+
+## Visitor 04 — WhatsApp OTP delivery
+
+Import [04-otp-delivery.json](04-otp-delivery.json) as a new workflow. It ships unpublished, with no credentials or pinned data. Use the existing WhatsApp sender and the active `reception_phone_verification` template in English (`en`). Confirm the template has Copy code, a five-minute code expiry and a five-minute message validity period. WhatsApp Manager controls the message validity; the app separately enforces code expiry.
+
+1. In n8n, create a **Header Auth** credential named **Visitor OTP delivery**. Set **Name** to `x-visitor-otp-secret` and **Value** to a new random secret of at least 32 characters. Select it in **Receive OTP request**.
+2. In **Send OTP using Meta**, select the saved Meta sending Header Auth credential already used for WhatsApp in Visitor 01. Under **Validate OTP and prepare template**, check that the prefilled Graph version and Phone Number ID match Visitor 01. This node accepts only the app's OTP template contract and keeps the six-digit code as text.
+3. In this workflow's settings, leave saved successful, failed and manual executions and execution progress disabled. Avoid pinning real OTP requests or logging their bodies. **Save and publish only Visitor 04**, then copy the **Production URL** from **Receive OTP request**. For the current n8n host it should be `https://n8n.srv.media/webhook/srv-visitor-otp-delivery`.
+4. Optionally test the published webhook directly with a **dummy** six-digit code and a WhatsApp number you control. Use `x-visitor-otp-secret` as a request header and send the JSON below. Type or load the secret privately. This sends a real WhatsApp message, but it does not create a verification challenge in the app. Wait to test **I didn't request a code** until the shared router has OTP isolation.
+5. In Vercel Production, set `OTP_DELIVERY_URL` to the copied Production URL and `OTP_DELIVERY_SECRET` to the same private credential value from step 1. Leave `OTP_ENABLED=false` and `OTP_ROUTER_ISOLATED=false`. The next phase updates and tests Visitor 03 before enabling the send-code button. Keep the existing Meta callback address during this sender setup.
+
+For an authorized direct test, use this request body after replacing the phone placeholder with digits including country code, without a plus sign.
+
+```json
+{
+  "challengeId": "3b184496-4a29-47be-9df7-c06ca7f27f0c",
+  "phone": "YOUR_OWN_TEST_NUMBER",
+  "code": "012345",
+  "template": "reception_phone_verification",
+  "language": "en",
+  "expiresInSeconds": 300,
+  "deliveryTtlSeconds": 300
+}
+```
+
+Expected result: HTTP 200 with `{"accepted":true,"messageId":"wamid..."}` plus receipt of the WhatsApp message. An unauthenticated request must fail before sending. The workflow returns HTTP 400 for invalid requests or HTTP 502 when Meta acceptance cannot be confirmed. It returns a numeric Meta error code if available, without the original provider payload. Sending is attempted once, since a timed-out provider request may already have been accepted.
+
+References: [n8n webhook URLs](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.webhook/), [n8n execution settings](https://docs.n8n.io/workflows/settings/), [WhatsApp authentication message example](https://aws.amazon.com/blogs/messaging-and-targeting/send-whatsapp-business-messages-with-aws-end-user-messaging-social/#Authentication_messages).

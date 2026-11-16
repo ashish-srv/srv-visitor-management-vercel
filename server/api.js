@@ -83,7 +83,11 @@ async function inbound(message,store,env) {
 
 export function createApi(store, env = process.env, dependencies = {}) {
   const storage=dependencies.storage||store.googleStorage;
-  const background=()=>{if(storage)dependencies.background?.(storage.sync().catch(()=>{}));};
+  const background=()=>{
+    if(!storage||!dependencies.background)return;
+    dependencies.background(storage.sync().catch(()=>{}));
+    if(storage.fileGuestPhotos)dependencies.background(storage.fileGuestPhotos().catch(()=>{}));
+  };
   return async function api(request) {
     try {
       const url = new URL(request.url), path = url.pathname.replace(/\/$/,''), method = request.method;

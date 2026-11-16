@@ -109,3 +109,20 @@ CREATE TABLE IF NOT EXISTS sheet_outbox (
 INSERT INTO sheet_outbox(visit_id) SELECT id FROM visits ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS integration_locks (name text PRIMARY KEY, token uuid, expires_at timestamptz);
 COMMIT;
+
+-- Add date folders for new guest photos.
+BEGIN;
+ALTER TABLE visitor_uploads ADD COLUMN IF NOT EXISTS filing_pending boolean NOT NULL DEFAULT false;
+ALTER TABLE visitor_uploads ADD COLUMN IF NOT EXISTS filing_retry_after timestamptz;
+
+CREATE TABLE IF NOT EXISTS guest_photo_folders (
+  parent_id text NOT NULL,
+  name text NOT NULL,
+  drive_id text NOT NULL,
+  ready boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (parent_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS visitor_uploads_filing_idx
+  ON visitor_uploads (created_at) WHERE filing_pending AND visit_id IS NOT NULL;
+COMMIT;

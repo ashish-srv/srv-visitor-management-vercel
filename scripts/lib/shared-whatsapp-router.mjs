@@ -62,6 +62,19 @@ export function routeMetaMessages(event, config) {
       if (seen.has(key)) continue;
       seen.add(key);
       const payloads = [message.button?.payload, message.interactive?.button_reply?.id];
+      if (payloads.includes('DID_NOT_REQUEST_CODE')) {
+        // Auth-template controls belong to the OTP handler. Ignore incomplete
+        // controls instead of forwarding them to a conversation workflow.
+        const messageId = message.context?.id;
+        const targetUrl = config?.visitorOtpCancelUrl;
+        if (typeof messageId === 'string' && /^wamid\.[a-z\d+/_=-]{1,294}$/i.test(messageId) &&
+            /^[1-9]\d{6,14}$/.test(message.from) && typeof targetUrl === 'string' &&
+            /^https:\/\/[a-z\d.-]+\/api\/automation\/otp\/cancel$/i.test(targetUrl)) {
+          // The existing visitor forwarding node uses Reception app secret.
+          jobs.push({ route:'visitor', targetUrl, body:{ phone:message.from, messageId } });
+        }
+        continue;
+      }
       // The entire rms| namespace is isolated, including malformed visitor payloads.
       // The visitor app validates the action signature, intended host phone, expiry and final state.
       if (payloads.some(payload=>typeof payload==='string' && payload.startsWith('rms|'))) {

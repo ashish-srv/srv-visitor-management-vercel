@@ -154,3 +154,18 @@ The visitor app then verifies its own action signature, the intended host's phon
 - [n8n Crypto node](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.crypto/)
 - [n8n Crypto credentials](https://docs.n8n.io/integrations/builtin/credentials/crypto/)
 - [Meta webhook verification and signatures](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/)
+
+
+## Add visitor OTP handling to the already-published shared router
+
+Open your existing **SRV Visitor 03** workflow and save a private rollback copy of the current **Split verified messages** code. Keep your Meta app secret private. Open **Split verified messages** and replace its JavaScript with the full contents of [03-otp-routing-paste.txt](03-otp-routing-paste.txt). This targets the current production visitor app at `https://srv-visitor-management.vercel.app` and uses the existing **Forward visitor button** node and **Reception app secret** credential. Save and publish the same workflow. The Meta callback URL and existing workflow connections stay in place.
+
+A verified `DID_NOT_REQUEST_CODE` button forwards only the sender and the original message ID from Meta's message context. The app cancels only a matching visitor OTP. An OTP button with no usable context is ignored. An ordinary text message, even if it contains digits, stays on the usual CSAT path. Visitors should copy their code into the visitor form.
+
+Before enabling the public form's OTP controls:
+
+1. Use the controlled sender test in [SETUP.md](SETUP.md#visitor-04--whatsapp-otp-delivery) with your own WhatsApp number. If Meta shows the **I didn't request a code** button, tap it and confirm Visitor 03 routes it through **Forward visitor button**, with HTTP 200 and `{"cancelled":false}` for the dummy send. A direct sender test has no app challenge to cancel. The CSAT forwarding node should stay unused for that event.
+2. Check one controlled CSAT reply and one visitor approval/rejection button through the same shared router. Check the router's published version if the expected node doesn't run.
+3. When the routing checks pass, set both `OTP_ENABLED=true` and `OTP_ROUTER_ISOLATED=true` in Vercel Production and redeploy. Test **Send code** on the public visitor form. For a real app-created challenge, the security button should return `{"cancelled":true}` and the code should no longer verify. Completing a different visit without verification should still work.
+
+If you use the full workflow export for a new installation, set `visitorOtpCancelUrl` in **Routing configuration** to the visitor app's HTTPS origin followed by `/api/automation/otp/cancel`. The copy-paste file already supplies this URL for the current live workflow.

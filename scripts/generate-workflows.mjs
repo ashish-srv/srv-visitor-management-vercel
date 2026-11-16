@@ -95,7 +95,7 @@ const gatewayNodes=[
  allCode('Read verified Meta event',`return [{json:await (${verifyMetaEvent.toString()})($input.first(),()=>this.helpers.getBinaryDataBuffer(0,'data'))}];`,680,-200),
  iff('Meta signature is valid','={{ $json.verified === true }}',720,0),
  respond('Reject unverified event','json','={{ {ok:false} }}','={{ $json.statusCode || 401 }}',960,220),
- code('Routing configuration',"return {json:{...$json,config:{phoneNumberId:'YOUR_PHONE_NUMBER_ID',visitorWebhookUrl:'https://YOUR-N8N-HOST/webhook/srv-visitor-whatsapp-action',csatWebhookUrl:'https://YOUR-N8N-HOST/webhook/csat-whatsapp-inbound'}}};",960,-100),
+ code('Routing configuration',"return {json:{...$json,config:{phoneNumberId:'YOUR_PHONE_NUMBER_ID',visitorWebhookUrl:'https://YOUR-N8N-HOST/webhook/srv-visitor-whatsapp-action',csatWebhookUrl:'https://YOUR-N8N-HOST/webhook/csat-whatsapp-inbound',visitorOtpCancelUrl:''}}};",960,-100),
  allCode('Split verified messages',`return (${routeMetaMessages.toString()})($input.first().json,$input.first().json.config).map(json=>({json,pairedItem:{item:0}}));`,1200,-100),
  node('One incoming message at a time','n8n-nodes-base.splitInBatches',{batchSize:1,options:{}},[1440,-100],3),
  iff('Has a message to forward',"={{ $json.route !== 'ignore' }}",1660,100),
@@ -134,5 +134,106 @@ const gateway={name:'SRV Visitor 03 - Shared WhatsApp incoming router',active:fa
  'Check Meta verification':{main:[[connection('Verification token matches')]]},'Verification token matches':{main:[[connection('Return Meta challenge')],[connection('Reject verification token')]]},
  'Prepare callback token':{main:[[connection('Get Meta verification token')]]}
 },settings:{executionOrder:'v1',timezone:'Asia/Kolkata',saveExecutionProgress:false,saveDataSuccessExecution:'none',saveDataErrorExecution:'all',executionTimeout:1200},pinData:{},tags:[]};
-for(const [file,workflow] of [['01-delivery.json',worker],['02-whatsapp-actions.json',incoming],['03-shared-whatsapp-router.json',gateway]])writeFileSync(new URL(file,root),JSON.stringify(workflow,null,2)+'\n');
-console.log('Generated three inactive n8n workflows without embedded credentials.');
+const prepareOtp = String.raw`
+const graphVersion = 'v23.0';
+const phoneNumberId = '1143136358892896';
+const template = 'reception_phone_verification';
+const language = 'en';
+const input = $json.body;
+
+const reject = (status, error) => ({ json: { valid: false, status, response: { accepted: false, error } } });
+if (!/^v\d+\.\d+$/.test(graphVersion) || !/^\d{5,30}$/.test(phoneNumberId)) {
+  return reject(503, 'sender_not_configured');
+}
+if (!input || typeof input.challengeId !== 'string' ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.challengeId) ||
+    typeof input.phone !== 'string' || !/^[1-9]\d{6,14}$/.test(input.phone) ||
+    typeof input.code !== 'string' || !/^\d{6}$/.test(input.code) ||
+    input.template !== template || input.language !== language ||
+    input.expiresInSeconds !== 300 || input.deliveryTtlSeconds !== 300) {
+  return reject(400, 'invalid_otp_request');
+}
+
+const otp = { type: 'text', text: input.code };
+return { json: {
+  valid: true,
+  metaUrl: 'https://graph.facebook.com/' + graphVersion + '/' + phoneNumberId + '/messages',
+  message: {
+    messaging_product: 'whatsapp',
+    to: input.phone,
+    type: 'template',
+    template: {
+      name: template,
+      language: { code: language },
+      components: [
+        { type: 'body', parameters: [otp] },
+        { type: 'button', sub_type: 'url', index: '0', parameters: [otp] }
+      ]
+    }
+  }
+} };
+`;
+const readOtpResult = String.raw`
+const { statusCode, body } = $json;
+const message = body?.messages?.[0];
+const messageId = message?.id;
+if (statusCode >= 200 && statusCode < 300 && !body?.error &&
+    (!message?.message_status || message.message_status === 'accepted') &&
+    typeof messageId === 'string' && /^wamid\.[A-Za-z0-9+/_=-]{1,294}$/.test(messageId)) {
+  return { json: { status: 200, response: { accepted: true, messageId } } };
+}
+const providerCode = body?.error?.code;
+return { json: {
+  status: 502,
+  response: {
+    accepted: false,
+    error: 'meta_acceptance_not_confirmed',
+    ...(Number.isSafeInteger(providerCode) ? { providerCode } : {})
+  }
+} };
+`;
+const otpDelivery = {
+ name: 'SRV Visitor 04 - OTP delivery',
+ active: false,
+ nodes: [
+  node('Receive OTP request','n8n-nodes-base.webhook',{
+   httpMethod:'POST',path:'srv-visitor-otp-delivery',authentication:'headerAuth',responseMode:'responseNode',options:{}
+  },[0,0],2.1,{notesInFlow:true,notes:'Select a dedicated Header Auth credential named Visitor OTP delivery. Header name: x-visitor-otp-secret. Use the same private value as OTP_DELIVERY_SECRET in Vercel.'}),
+  code('Validate OTP and prepare template',prepareOtp,250,0),
+  iff('Request valid','={{ $json.valid === true }}',500,0),
+  node('Send OTP using Meta','n8n-nodes-base.httpRequest',{
+   method:'POST',url:'={{ $json.metaUrl }}',...auth,sendBody:true,specifyBody:'json',jsonBody:'={{ $json.message }}',
+   options:{...responseOptions,timeout:5000,redirect:{redirect:{followRedirects:false}}}
+  },[750,-100],4.2,{onError:'continueRegularOutput',retryOnFail:false,notesInFlow:true,notes:'Select the same saved Meta sending credential used in Visitor 01. The authentication template controls its own delivery validity period in WhatsApp Manager.'}),
+  code('Confirm Meta acceptance',readOtpResult,990,-100),
+  respond('Return OTP delivery result','json','={{ $json.response }}','={{ $json.status }}',1240,60)
+ ],
+ connections: {
+  'Receive OTP request':{main:[[connection('Validate OTP and prepare template')]]},
+  'Validate OTP and prepare template':{main:[[connection('Request valid')]]},
+  'Request valid':{main:[[connection('Send OTP using Meta')],[connection('Return OTP delivery result')]]},
+  'Send OTP using Meta':{main:[[connection('Confirm Meta acceptance')]]},
+  'Confirm Meta acceptance':{main:[[connection('Return OTP delivery result')]]}
+ },
+ settings: {
+  executionOrder:'v1',
+  timezone:'Asia/Kolkata',
+  saveExecutionProgress:false,
+  saveManualExecutions:false,
+  saveDataSuccessExecution:'none',
+  saveDataErrorExecution:'none',
+  executionTimeout:15
+ },
+ pinData:{},
+ tags:[]
+};
+
+for(const [file,workflow] of [['01-delivery.json',worker],['02-whatsapp-actions.json',incoming],['03-shared-whatsapp-router.json',gateway],['04-otp-delivery.json',otpDelivery]])writeFileSync(new URL(file,root),JSON.stringify(workflow,null,2)+'\n');
+// Paste into the existing Split verified messages node to preserve live credentials and webhook paths.
+const otpRouterPatch = [
+ 'const item = $input.first().json;',
+ "const config = { ...item.config, visitorOtpCancelUrl: 'https://srv-visitor-management.vercel.app/api/automation/otp/cancel' };",
+ `return (${routeMetaMessages.toString()})(item,config).map(json=>({json,pairedItem:{item:0}}));`
+].join('\n')+'\n';
+writeFileSync(new URL('03-otp-routing-paste.txt',root),otpRouterPatch);
+console.log('Generated four inactive n8n workflows without embedded credentials.');

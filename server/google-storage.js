@@ -3,6 +3,7 @@ import {OAuth2Client} from 'google-auth-library';
 import sharp from 'sharp';
 import {fail,isUuid,text,sheetText} from './domain.js';
 import {sign,verify,same} from './security.js';
+import {fileConfirmedGuestPhotos} from './guest-photo-folders.js';
 const scope='https://www.googleapis.com/auth/drive.file';
 const historySheetTitle='Visitors';
 const historyColumnCount=28;
@@ -17,8 +18,15 @@ export function createGoogleStorage(db,env,dependencies={}){
  const connection=async()=>first(await db.query('SELECT * FROM google_storage WHERE id=true'));
  async function access(row){const c=client();try{c.setCredentials({refresh_token:unseal(row.refresh_token,env.SESSION_SECRET)});const token=await c.getAccessToken();if(!token.token)throw new Error();return token.token;}catch{fail(503,'Reconnect Google storage in Manage. The Google authorization is unavailable.');}}
  async function google(token,path,options={}){
-  const r=await fetcher('https://'+path,{...options,headers:{authorization:'Bearer '+token,...options.headers},signal:AbortSignal.timeout(8000),redirect:'error'});
-  if(!r.ok)fail(502,`Google storage request failed (HTTP ${r.status}). Check APIs, access and storage quota, then retry.`);
+  const requestTimeout=AbortSignal.timeout(8000);
+  const signal=options.signal?AbortSignal.any([requestTimeout,options.signal]):requestTimeout;
+  const r=await fetcher('https://'+path,{...options,headers:{authorization:'Bearer '+token,...options.headers},signal,redirect:'error'});
+  if(!r.ok){
+   const error=new Error(`Google storage request failed (HTTP ${r.status}). Check APIs, access and storage quota, then retry.`);
+   error.status=502;
+   error.providerStatus=r.status;
+   throw error;
+  }
   return options.binary?Buffer.from(await r.arrayBuffer()):r.status===204?{}:r.json();
  }
  const jsonOptions=body=>({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
@@ -95,7 +103,7 @@ export function createGoogleStorage(db,env,dependencies={}){
      const old=first(await c.query('SELECT * FROM visitor_uploads WHERE request_key=$1 AND member_id=$2 FOR UPDATE',[claim.requestKey,body.memberId]));
      if(!old&&count.count>=20)fail(400,'A registration supports at most 20 photos.');
      if(old?.visit_id)fail(409,'This registration was already submitted.');
-     const row=first(await c.query(`INSERT INTO visitor_uploads(id,request_key,member_id,visitor_name,file_id,file_name) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(request_key,member_id) DO UPDATE SET id=excluded.id,visitor_name=excluded.visitor_name,file_id=excluded.file_id,file_name=excluded.file_name,created_at=now() RETURNING id`,[id,claim.requestKey,body.memberId,name,file.id,fileName]));
+     const row=first(await c.query(`INSERT INTO visitor_uploads(id,request_key,member_id,visitor_name,file_id,file_name,filing_pending) VALUES($1,$2,$3,$4,$5,$6,true) ON CONFLICT(request_key,member_id) DO UPDATE SET id=excluded.id,visitor_name=excluded.visitor_name,file_id=excluded.file_id,file_name=excluded.file_name,created_at=now(),filing_pending=true,filing_retry_after=null RETURNING id`,[id,claim.requestKey,body.memberId,name,file.id,fileName]));
      return{row,old};
     });
     if(saved.old)try{await google(token,`www.googleapis.com/drive/v3/files/${saved.old.file_id}`,{method:'DELETE'});}catch{}
@@ -103,6 +111,17 @@ export function createGoogleStorage(db,env,dependencies={}){
    }catch(error){try{await google(token,`www.googleapis.com/drive/v3/files/${file.id}`,{method:'DELETE'});}catch{}throw error;}
   },
   async photo(fileId){if(!/^[\w-]+$/.test(fileId))fail(404,'Photo not found.');const r=await connection();if(!r)fail(503,'Reconnect Google storage.');return google(await access(r),`www.googleapis.com/drive/v3/files/${fileId}?alt=media`,{binary:true});},
+  async fileGuestPhotos(){
+   return fileConfirmedGuestPhotos(db,async()=>{
+    const storage=await connection();
+    if(!storage)return null;
+    const token=await access(storage);
+    return {
+     rootId:storage.folder_id,
+     request:(path,options)=>google(token,path,options)
+    };
+   });
+  },
   async sync(limit=25){
    const r=await connection();if(!r)return{synced:0,connected:false};
    const lease=randomUUID(),lock=first(await db.query(`INSERT INTO integration_locks(name,token,expires_at) VALUES('sheets',$1,now()+interval '45 seconds') ON CONFLICT(name) DO UPDATE SET token=excluded.token,expires_at=excluded.expires_at WHERE integration_locks.expires_at<now() RETURNING token`,[lease]));

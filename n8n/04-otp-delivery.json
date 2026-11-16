@@ -1,0 +1,217 @@
+{
+  "name": "SRV Visitor 04 - OTP delivery",
+  "active": false,
+  "nodes": [
+    {
+      "id": "receive-otp-request",
+      "name": "Receive OTP request",
+      "type": "n8n-nodes-base.webhook",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "srv-visitor-otp-delivery",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "position": [
+        0,
+        0
+      ],
+      "typeVersion": 2.1,
+      "notesInFlow": true,
+      "notes": "Select a dedicated Header Auth credential named Visitor OTP delivery. Header name: x-visitor-otp-secret. Use the same private value as OTP_DELIVERY_SECRET in Vercel."
+    },
+    {
+      "id": "validate-otp-and-prepare-template",
+      "name": "Validate OTP and prepare template",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\nconst graphVersion = 'v23.0';\nconst phoneNumberId = '1143136358892896';\nconst template = 'reception_phone_verification';\nconst language = 'en';\nconst input = $json.body;\n\nconst reject = (status, error) => ({ json: { valid: false, status, response: { accepted: false, error } } });\nif (!/^v\\d+\\.\\d+$/.test(graphVersion) || !/^\\d{5,30}$/.test(phoneNumberId)) {\n  return reject(503, 'sender_not_configured');\n}\nif (!input || typeof input.challengeId !== 'string' ||\n    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.challengeId) ||\n    typeof input.phone !== 'string' || !/^[1-9]\\d{6,14}$/.test(input.phone) ||\n    typeof input.code !== 'string' || !/^\\d{6}$/.test(input.code) ||\n    input.template !== template || input.language !== language ||\n    input.expiresInSeconds !== 300 || input.deliveryTtlSeconds !== 300) {\n  return reject(400, 'invalid_otp_request');\n}\n\nconst otp = { type: 'text', text: input.code };\nreturn { json: {\n  valid: true,\n  metaUrl: 'https://graph.facebook.com/' + graphVersion + '/' + phoneNumberId + '/messages',\n  message: {\n    messaging_product: 'whatsapp',\n    to: input.phone,\n    type: 'template',\n    template: {\n      name: template,\n      language: { code: language },\n      components: [\n        { type: 'body', parameters: [otp] },\n        { type: 'button', sub_type: 'url', index: '0', parameters: [otp] }\n      ]\n    }\n  }\n} };\n"
+      },
+      "position": [
+        250,
+        0
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "request-valid",
+      "name": "Request valid",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "Request valid",
+              "leftValue": "={{ $json.valid === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        500,
+        0
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "id": "send-otp-using-meta",
+      "name": "Send OTP using Meta",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.metaUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.message }}",
+        "options": {
+          "timeout": 5000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "position": [
+        750,
+        -100
+      ],
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "retryOnFail": false,
+      "notesInFlow": true,
+      "notes": "Select the same saved Meta sending credential used in Visitor 01. The authentication template controls its own delivery validity period in WhatsApp Manager."
+    },
+    {
+      "id": "confirm-meta-acceptance",
+      "name": "Confirm Meta acceptance",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\nconst { statusCode, body } = $json;\nconst message = body?.messages?.[0];\nconst messageId = message?.id;\nif (statusCode >= 200 && statusCode < 300 && !body?.error &&\n    (!message?.message_status || message.message_status === 'accepted') &&\n    typeof messageId === 'string' && /^wamid\\.[A-Za-z0-9+/_=-]{1,294}$/.test(messageId)) {\n  return { json: { status: 200, response: { accepted: true, messageId } } };\n}\nconst providerCode = body?.error?.code;\nreturn { json: {\n  status: 502,\n  response: {\n    accepted: false,\n    error: 'meta_acceptance_not_confirmed',\n    ...(Number.isSafeInteger(providerCode) ? { providerCode } : {})\n  }\n} };\n"
+      },
+      "position": [
+        990,
+        -100
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "return-otp-delivery-result",
+      "name": "Return OTP delivery result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.response }}",
+        "options": {
+          "responseCode": "={{ $json.status }}"
+        }
+      },
+      "position": [
+        1240,
+        60
+      ],
+      "typeVersion": 1.4
+    }
+  ],
+  "connections": {
+    "Receive OTP request": {
+      "main": [
+        [
+          {
+            "node": "Validate OTP and prepare template",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate OTP and prepare template": {
+      "main": [
+        [
+          {
+            "node": "Request valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request valid": {
+      "main": [
+        [
+          {
+            "node": "Send OTP using Meta",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return OTP delivery result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send OTP using Meta": {
+      "main": [
+        [
+          {
+            "node": "Confirm Meta acceptance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm Meta acceptance": {
+      "main": [
+        [
+          {
+            "node": "Return OTP delivery result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "executionTimeout": 15
+  },
+  "pinData": {},
+  "tags": []
+}

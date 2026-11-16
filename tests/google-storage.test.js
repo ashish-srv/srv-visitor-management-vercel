@@ -70,3 +70,89 @@ test('connecting My Drive verifies OAuth state and configures the new history ta
   assert.equal((await storage.status()).sheetId,'private-sheet');
  }finally{await f.close();}
 });
+
+
+test('new selfies are filed by confirmed India check-in date, with no folder for drafts or photo-free visits',async()=>{
+ const f=await fixture();
+ try {
+  await connect(f);
+  const folders=new Map(),parents=new Map();
+  const createAttempts=[];
+  let nextId=0, loseCreateResponse=true, loseMoveResponse=true;
+  const fetch=async(url,options={})=>{
+   const target=new URL(url);
+   if(target.pathname.endsWith('/generateIds')){
+    return Response.json({ids:['mock-folder-'+(++nextId)]});
+   }
+   if(target.pathname.startsWith('/upload/drive/')){
+    const metadata=JSON.parse(options.body.toString().split('\r\n')[3]);
+    const fileId='photo-'+(++nextId);
+    parents.set(fileId,metadata.parents[0]);
+    return Response.json({id:fileId});
+   }
+   if(options.method==='POST'&&target.pathname==='/drive/v3/files'){
+    const folder=JSON.parse(options.body);
+    createAttempts.push(folder.id);
+    if(folders.has(folder.id))return new Response('{}',{status:409});
+    assert.equal(folder.mimeType,'application/vnd.google-apps.folder');
+    folders.set(folder.id,folder);
+    if(loseCreateResponse){loseCreateResponse=false;throw new Error('Response lost after folder creation');}
+    return Response.json({id:folder.id});
+   }
+   const fileId=target.pathname.split('/').at(-1);
+   if(options.method==='PATCH'){
+    assert.equal(parents.get(fileId),target.searchParams.get('removeParents'));
+    parents.set(fileId,target.searchParams.get('addParents'));
+    if(loseMoveResponse){loseMoveResponse=false;throw new Error('Response lost after the move');}
+    return Response.json({id:fileId});
+   }
+   if(target.searchParams.get('fields')==='parents')return Response.json({parents:[parents.get(fileId)]});
+   throw new Error('Unexpected Drive call');
+  };
+  const storage=createGoogleStorage(f.db,storageEnv,{storageClientFactory:client,fetch});
+  const image=await sharp({create:{width:32,height:32,channels:3,background:'#887766'}}).png().toBuffer();
+  const photoData='data:image/png;base64,'+image.toString('base64');
+  const draft=f.input();
+  await storage.upload({name:draft.name,memberId:draft.requestKey,photoData},{requestKey:draft.requestKey});
+  await f.created();
+  assert.deepEqual(await storage.fileGuestPhotos(),{filed:0});
+  assert.equal(folders.size,0);
+
+  async function registerWithPhotos(date,members=[]){
+   const input={...f.input(),members,registrationType:members.length?'group':'individual'};
+   const party=[{id:input.requestKey,name:input.name},...members];
+   const photoIds=[];
+   for(const member of party){
+    const photo=await storage.upload({name:member.name,memberId:member.id,photoData},{requestKey:input.requestKey});
+    photoIds.push(photo.id);
+   }
+   const {visit}=await f.created({...input,photoIds});
+   await f.db.query('UPDATE visits SET created_at=$1 WHERE id=$2',[date,visit.id]);
+   return (await f.db.query('SELECT file_id FROM visitor_uploads WHERE visit_id=$1',[visit.id])).rows.map(row=>row.file_id);
+  }
+
+  const first=await registerWithPhotos('2026-11-15T18:30:00Z',[{id:randomUUID(),name:'Companion'}]);
+  await assert.rejects(storage.fileGuestPhotos(),/Response lost after folder creation/);
+  await f.db.query('UPDATE visitor_uploads SET filing_retry_after=NULL');
+  assert.deepEqual(await storage.fileGuestPhotos(),{filed:2});
+  assert.equal(createAttempts[0],createAttempts[1]);
+  const container=[...folders.values()].find(folder=>folder.name==='Guest Photo');
+  const monday=[...folders.values()].find(folder=>folder.name==='2026-11-16');
+  assert.deepEqual(container.parents,['private-folder']);
+  assert.deepEqual(monday.parents,[container.id]);
+  assert(first.every(id=>parents.get(id)===monday.id));
+
+  const sameDay=await registerWithPhotos('2026-11-16T12:00:00Z');
+  assert.deepEqual(await storage.fileGuestPhotos(),{filed:1});
+  assert.equal(parents.get(sameDay[0]),monday.id);
+  assert.equal(folders.size,2);
+
+  const later=await registerWithPhotos('2026-11-18T03:00:00Z');
+  assert.deepEqual(await storage.fileGuestPhotos(),{filed:1});
+  assert.equal(folders.get(parents.get(later[0])).name,'2026-11-18');
+  assert(![...folders.values()].some(folder=>folder.name==='2026-11-17'));
+  assert.equal([...parents.values()].filter(parent=>parent==='private-folder').length,1,'only the draft remains at the original parent');
+ } finally {
+  await f.close();
+ }
+});

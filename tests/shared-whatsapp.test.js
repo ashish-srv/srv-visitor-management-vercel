@@ -162,3 +162,47 @@ test('visitor app verifies the action signature and intended host phone after ro
  assert.equal((await send({...buttonMessage(),from:'919999999999'})).status,403);
  assert.equal((await send(buttonMessage('rms|approve|'+hostId+'|invalid-signature'))).status,403);assert.equal(decisions,1);
 });
+
+
+test('the in-place OTP patch routes a verified decline by original message ID without sending it to CSAT',async()=>{
+ const paste=readFileSync(new URL('../n8n/03-otp-routing-paste.txt',import.meta.url),'utf8');
+ const otpDecline={...buttonMessage('DID_NOT_REQUEST_CODE','wamid.decline'),context:{id:'wamid.original-otp'}};
+ const missingContext={...otpDecline,id:'wamid.no-context',context:undefined};
+ const malformedContext={...otpDecline,id:'wamid.bad-context',context:{id:'bad'}};
+ const csat=textMessage('5');
+ const approval=buttonMessage(visitorPayload('approve'));
+ const trusted=await verified(envelope([missingContext,otpDecline,csat,approval,malformedContext]));
+ const context=vm.createContext({$input:{first:()=>({json:{...trusted,config}})}});
+ const jobs=JSON.parse(JSON.stringify(vm.runInContext(`(function(){${paste}})()`,context))).map(item=>item.json);
+ assert.deepEqual(jobs.map(job=>job.route),['visitor','csat','visitor']);
+ assert.deepEqual(jobs[0],{
+  route:'visitor',targetUrl:'https://srv-visitor-management.vercel.app/api/automation/otp/cancel',
+  body:{phone:otpDecline.from,messageId:otpDecline.context.id}
+ });
+ assert.deepEqual(jobs[1].body.entry[0].changes[0].value.messages,[csat]);
+ assert.equal(jobs[1].targetUrl,config.csatWebhookUrl);
+ assert.equal(jobs[2].targetUrl,config.visitorWebhookUrl);
+ assert.deepEqual(jobs[2].body.message,approval);
+ const forward=get('Forward visitor button').parameters;
+ assert.equal(forward.genericAuthType,'httpHeaderAuth');
+ assert.equal(forward.url,'={{ $json.targetUrl }}');
+ assert.equal(forward.jsonBody,'={{ $json.body }}');
+ const reset=vm.createContext({$input:{first:()=>({json:{...trusted,verified:false,config}})}});
+ assert.throws(()=>vm.runInContext(`(function(){${paste}})()`,reset),/verified/);
+});
+
+test('visitor OTP cancellation accepts only the existing authenticated worker call and passes only sender and original ID to the store',async()=>{
+ const calls=[];
+ const api=createApi({async cancelPhoneVerification(body){calls.push(body);return{cancelled:false};}},env);
+ const body={phone:'919876543210',messageId:'wamid.original-otp'};
+ const send=secret=>api(new Request(env.APP_URL+'/api/automation/otp/cancel',{
+  method:'POST',headers:{'content-type':'application/json',...(secret?{'x-reception-secret':secret}:{})},
+  body:JSON.stringify(body)
+ }));
+ assert.equal((await send()).status,401);
+ assert.equal(calls.length,0);
+ const response=await send(env.N8N_WEBHOOK_SECRET);
+ assert.equal(response.status,200);
+ assert.deepEqual(await response.json(),{cancelled:false});
+ assert.deepEqual(calls,[body]);
+});
