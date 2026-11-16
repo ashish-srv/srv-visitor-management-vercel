@@ -17,10 +17,50 @@ export async function readApiResponse(response) {
 }
 
 
-export async function fetchWithConnectionError(url, options) {
+function retryablePhotoGrant(url, options) {
+  if (typeof url !== 'string' || (options.method || 'GET').toUpperCase() !== 'POST' || typeof options.body !== 'string' || options.signal?.aborted) return false;
+  const base = new URL(globalThis.location?.href || 'https://same-origin.invalid/');
+  const target = new URL(url, base);
+  return target.origin === base.origin && target.pathname === '/api/public/photos/prepare';
+}
+
+function photoGrantWithXhr(url, options) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    const cleanup = () => options.signal?.removeEventListener('abort', abort);
+    const failed = () => { cleanup(); reject(new TypeError('Photo preparation connection failed.')); };
+    xhr.open('POST', url, true);
+    xhr.timeout = 20000;
+    xhr.withCredentials = options.credentials !== 'omit';
+    new Headers(options.headers).forEach((value, name) => xhr.setRequestHeader(name, value));
+    xhr.onload = () => {
+      cleanup();
+      if (!xhr.status) { failed(); return; }
+      resolve(new Response(xhr.status === 204 ? null : xhr.responseText, {
+        status: xhr.status,
+        headers: {'content-type': xhr.getResponseHeader('content-type') || 'application/json'}
+      }));
+    };
+    xhr.onerror = failed;
+    xhr.ontimeout = failed;
+    xhr.onabort = failed;
+    options.signal?.addEventListener('abort', abort, {once: true});
+    if (options.signal?.aborted) { failed(); return; }
+    xhr.send(options.body);
+  });
+}
+
+export async function fetchWithConnectionError(url, options = {}) {
+  const retryable = retryablePhotoGrant(url, options);
   try {
-    return await fetch(url, options);
+    return await fetch(url, retryable ? {...options, cache:'no-store'} : options);
   } catch (cause) {
+    // This endpoint only issues permission; repeating it uploads no photo and creates no visit.
+    if (retryable && !options.signal?.aborted && typeof globalThis.XMLHttpRequest === 'function') {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      try { return await photoGrantWithXhr(url, options); } catch { /* Keep the original network failure below. */ }
+    }
     throw new Error('The connection to the app was interrupted. Please check your internet connection and try again.', {cause});
   }
 }
