@@ -37,6 +37,16 @@ test('action signatures reject tampering, wrong purposes and expiry; password ha
 test('check-in snapshots selected and fixed approvers, queues welcome, and repeated submissions create no duplicates',async()=>{
  const f=await fixture();try{const input=f.input(),a=await f.store.createVisit(input),b=await f.store.createVisit(input);assert.equal(a.reference,b.reference);assert(b.repeated);
  const visits=await f.store.list({},1,true);assert.equal(visits.total,1);const d=await f.store.detail(visits.rows[0].id);assert.equal(d.approvals.length,3);assert(d.approvals.some(a=>a.roles.includes('fixed')));assert.equal(d.jobs.filter(j=>j.kind==='arrival').length,6);assert.equal(d.jobs.filter(j=>j.kind==='welcome').length,2);assert.equal(d.audit.filter(a=>a.action==='visitor_checked_in').length,1);
+ const welcome=(await f.db.query("SELECT channel,payload FROM jobs WHERE visit_id=$1 AND kind='welcome'",[visits.rows[0].id])).rows;
+ const outgoing=welcome.find(job=>job.channel==='whatsapp').payload.body;
+ assert.equal(outgoing.template.name,'reception_visitor_welcome');assert.equal(outgoing.template.language.code,'en');
+ assert.deepEqual(outgoing.template.components,[{type:'body',parameters:[{type:'text',text:input.name},{type:'text',text:a.reference}]}]);
+ assert.equal(outgoing.to,input.phone.replace(/^\+/,''));
+ const delivery=JSON.parse(readFileSync(new URL('../n8n/01-delivery.json',import.meta.url),'utf8'));
+ const node=delivery.nodes.find(node=>node.name==='Prepare WhatsApp');
+ assert.deepEqual(new Function('$json',node.parameters.jsCode)({payload:{body:outgoing}}).json.payload.body,outgoing);
+ const welcomeEmail=welcome.find(job=>job.channel==='email').payload;
+ assert(welcomeEmail.html.includes('Guest only'));assert(welcomeEmail.html.includes('fictional-guest-password'));assert(welcomeEmail.html.includes('https://example.com/video'));
  await assert.rejects(f.store.createVisit({...input,purpose:'Changed body'}),/already used/);
  }finally{await f.close();}
 });

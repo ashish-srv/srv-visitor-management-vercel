@@ -50,23 +50,34 @@ No buttons or variable header. Only selected host responses count; rejection wai
 
 ## 4. reception_visitor_welcome
 
+Use the following registration-specific wording for Utility review. Meta determines approval and category.
+
 ```text
-*Welcome, {{1}}*
+*Welcome to SRV Media*
 
-Thank you for checking in at {{2}}.
-{{3}}
+Hello {{1}},
 
-*Guest Wi-Fi:* {{4}}
-*Guest Wi-Fi password:* {{5}}
-*Visitor information:* {{6}}
-*Visit reference:* {{7}}
+Thank you for visiting us. We’re glad you’re here!
 
-Your host approval is a separate update.
+We’ve received your visitor registration.
+*Visit reference:* {{2}}
+
+Please make yourself comfortable at reception while your host reviews your request. We’ll update you once they respond.
+
+If you need any assistance, our reception team will be happy to help.
+
+We hope you have a pleasant visit.
+
+Warm regards,
+SRV Media
 ```
-Samples: Rohan Sharma; SRV Media; Please make yourself comfortable while your host responds.; SRV Guest; SAMPLE-ONLY; Company introduction: https://example.com/company; VIS-EXAMPLE.
-No buttons or variable header. Never submit a real guest Wi-Fi password as a sample.
 
-The welcome template has **seven** body variables; the approval request retains six. Default welcome sending is OFF until you approve the content and enable it in Manage.
+Samples: Rohan Sharma; VIS-123456ABCDEF.
+No buttons or variable header.
+
+The welcome template has **two** body variables, in this order: visitor name, visit reference. The app supplies no company-name parameter, Wi-Fi credentials, custom welcome paragraph or links to this WhatsApp template. Those configured details remain in the welcome email. The host approval request retains six body variables.
+
+Wait until this exact template is Active/Approved for English (en). In Manage → Messaging & welcome, set Welcome template to reception_visitor_welcome and enable Send WhatsApp notifications plus Send after the visitor submits the form. Save settings. Submit a new visit with the WhatsApp-updates opt-in selected. Existing Visitor 01 handles delivery; no workflow import or new environment variable is needed. Old queued jobs keep their original payload; test using a new registration after deploying this update.
 
 Both approved and rejected outcome templates have **four** body variables. Staff outcome notifications go to fixed recipients; the visitor receives the applicable status update as well. A host who is not also fixed does not get a second staff outcome alert.
 
