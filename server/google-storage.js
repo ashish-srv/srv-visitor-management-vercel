@@ -87,7 +87,10 @@ export function createGoogleStorage(db,env,dependencies={}){
   async upload(body,claim){
    const name=text(body.name,100);if(!isUuid(body.memberId)||!name||typeof body.photoData!=='string'||body.photoData.length>700000)fail(400,'Choose a valid visitor photo.');
    const match=body.photoData.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);if(!match)fail(400,'Use a JPG, PNG or WebP photo.');
-   let image;try{image=await sharp(Buffer.from(match[2],'base64'),{limitInputPixels:25000000}).rotate().resize(640,640,{fit:'inside',withoutEnlargement:true}).webp({quality:75}).toBuffer();}catch{fail(400,'That photo could not be read.');}
+   let image;try{
+    const photo=sharp(Buffer.from(match[2],'base64'),{limitInputPixels:25000000}).rotate().resize(640,640,{fit:'inside',withoutEnlargement:true}).flatten({background:'#fff'});
+    for(const quality of [75,60,45,30]){image=await photo.clone().webp({quality}).toBuffer();if(image.length<=200000)break;}
+   }catch{fail(400,'That photo could not be read.');}
    if(image.length>200000)fail(400,'Photo is too large after compression. Choose a smaller photo.');
    const r=await connection();if(!r)fail(503,'Connect Google My Drive before capturing visitor selfies.');
    const token=await access(r),id=randomUUID(),fileName=`${name.replace(/[\x00-\x1f/\\]/g,'_')}_VIS-${claim.requestKey.replaceAll('-','').slice(0,12).toUpperCase()}_${body.memberId}.webp`;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,randomBytes} from 'node:crypto';
 import sharp from 'sharp';
 import {fixture,env} from './helpers.js';
 import {createGoogleStorage,seal,unseal} from '../server/google-storage.js';
@@ -155,4 +155,16 @@ test('new selfies are filed by confirmed India check-in date, with no folder for
  } finally {
   await f.close();
  }
+});
+
+
+test('detailed selfies that initially exceed the stored-photo size limit are reduced and uploaded successfully',async()=>{
+ const f=await fixture();try{
+  await connect(f);let uploaded=false;
+  const storage=createGoogleStorage(f.db,storageEnv,{storageClientFactory:client,fetch:async()=>{uploaded=true;return Response.json({id:'detailed-photo'});}});
+  const input=await sharp(randomBytes(640*640*3),{raw:{width:640,height:640,channels:3}}).jpeg({quality:90}).toBuffer();
+  const original=await sharp(input).webp({quality:75}).toBuffer();assert(original.length>200000,'fixture must exercise the previous size rejection');
+  const requestKey=randomUUID(),result=await storage.upload({name:'Detailed Photo',memberId:requestKey,photoData:'data:image/jpeg;base64,'+input.toString('base64')},{requestKey});
+  assert(uploaded);assert(result.size<=200000);
+ }finally{await f.close();}
 });

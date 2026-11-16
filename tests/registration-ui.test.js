@@ -26,3 +26,38 @@ test('checkout identifies prior actors and submits only the remaining members on
  await act(async()=>root.render(h(CheckoutMembers,{api,visit:{id:'visit-id'},members,token:'personal-test-link',onSaved(){}})));assert.equal(calls.length,0);assert(document.body.textContent.includes('Already checked out by First Host'));assert(document.querySelectorAll('.checkout-member input')[0].disabled);assert(!document.querySelectorAll('.checkout-member input')[1].disabled);
  await click('Clear selection');assert([...document.querySelectorAll('button')].find(b=>b.textContent.startsWith('Confirm checkout')).disabled);await click('Select remaining');await act(async()=>document.querySelector('form').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true})));assert.equal(calls.length,1);assert.deepEqual(calls[0].body.memberIds,['b']);assert.equal(calls[0].path,'/checkout/confirm');await act(async()=>root.unmount());
 });
+
+
+test('selfie registration identifies failed stages, reuses a saved photo on retry and sends only photo IDs with visitor details',async()=>{
+ const calls=[];let photoCalls=0,visitCalls=0;
+ const api=async(path,body)=>{
+  calls.push({path,body});
+  if(path==='/public/config')return {...config,selfiesAvailable:true};
+  if(path==='/public/photos/prepare')return {token:'test-upload-grant'};
+  if(path==='/public/photos'){if(++photoCalls===1)throw new Error('The upload is too large. Please take the photo again.');return{id:'saved-photo',name:body.name,size:1000};}
+  if(path==='/public/visits'){if(++visitCalls===1)throw new Error('The request timed out. Please retry.');return{reference:'VIS-PHOTO-RETRY'};}
+  throw new Error('Unexpected request '+path);
+ };
+ const previous={bitmap:globalThis.createImageBitmap,context:window.HTMLCanvasElement.prototype.getContext,data:window.HTMLCanvasElement.prototype.toDataURL};
+ globalThis.createImageBitmap=async()=>({width:4032,height:3024,close(){}});
+ window.HTMLCanvasElement.prototype.getContext=()=>({fillRect(){},drawImage(){}});
+ window.HTMLCanvasElement.prototype.toDataURL=()=>'data:image/jpeg;base64,'+'A'.repeat(1000);
+ const root=createRoot(document.getElementById('root'));
+ try{
+  await act(async()=>root.render(h(RegistrationPanel,{api})));
+  await change(field('Full name'),'Phone Visitor');await change(field('Email address'),'visitor@example.com');await change(field('Lead visitor mobile'),'9999999999');await change(field('Company name'),'Example');await change(field('Designation'),'Guest');await change(field('Someone not listed?'),'Test Host');
+  await act(()=>document.querySelector('.consent input').click());
+  const file=document.querySelector('input[type=file]');Object.defineProperty(file,'files',{value:[new window.File(['test-photo'],'photo.jpg',{type:'image/jpeg'})]});
+  await act(async()=>file.dispatchEvent(new window.Event('change',{bubbles:true})));
+  assert(document.querySelector('.selfie-preview img').src.startsWith('data:image/jpeg;'));
+  const submit=()=>act(async()=>document.querySelector('form').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true})));
+  await submit();assert.match(document.querySelector('[role=alert]').textContent,/Saving photo 1 of 1: The upload is too large/);
+  await submit();assert.match(document.querySelector('[role=alert]').textContent,/Registering your visit: The request timed out/);
+  await submit();assert(document.body.textContent.includes('VIS-PHOTO-RETRY'));
+  assert.equal(photoCalls,2,'the successfully saved photo is reused after the registration timeout');
+  const requests=calls.filter(c=>c.path==='/public/visits');assert.equal(requests.length,2);assert.equal(requests[0].body.requestKey,requests[1].body.requestKey);
+  for(const {body} of requests){assert.deepEqual(body.photoIds,['saved-photo']);assert(!JSON.stringify(body).includes('data:image'));}
+ }finally{
+  await act(async()=>root.unmount());globalThis.createImageBitmap=previous.bitmap;window.HTMLCanvasElement.prototype.getContext=previous.context;window.HTMLCanvasElement.prototype.toDataURL=previous.data;
+ }
+});

@@ -10,13 +10,13 @@ import RegistrationPanel from './RegistrationForm.jsx';
 import CheckoutPage,{CheckoutMembers} from './Checkout.jsx';
 import StorageSettings from './StorageSettings.jsx';
 import DashboardMetrics from './DashboardMetrics.jsx';
+import {readApiResponse} from './api-response.js';
 
 let csrf = '';
 async function api(path, body, method) {
   const response = await fetch('/api' + path, { method:method || (body ? 'POST':'GET'), credentials:'same-origin', headers:{...(body ? {'content-type':'application/json'}:{}),...(csrf ? {'x-csrf-token':csrf}:{})}, ...(body ? {body:JSON.stringify(body)}:{}) });
-  const data = await response.json().catch(()=>({error:'The server returned an unexpected response.'}));
-  if(!response.ok){if(response.status===401&&path.startsWith('/admin/'))window.dispatchEvent(new Event('staff-session-expired'));throw new Error(data.error || 'Request failed.');}
-  return data;
+  if(response.status===401&&path.startsWith('/admin/'))window.dispatchEvent(new Event('staff-session-expired'));
+  return readApiResponse(response);
 }
 const when = value => value ? new Date(value).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
 function Status({value,provisional=false}) { return <span className={'status '+value}>{value==='approved'?<CheckCircle2 size={13}/>:value==='rejected'?<XCircle size={13}/>:<Clock3 size={13}/>} {String(value).replaceAll('_',' ')}{provisional?' · provisional':''}</span>; }
