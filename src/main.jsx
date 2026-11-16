@@ -10,11 +10,11 @@ import RegistrationPanel from './RegistrationForm.jsx';
 import CheckoutPage,{CheckoutMembers} from './Checkout.jsx';
 import StorageSettings from './StorageSettings.jsx';
 import DashboardMetrics from './DashboardMetrics.jsx';
-import {readApiResponse} from './api-response.js';
+import {readApiResponse,fetchWithConnectionError} from './api-response.js';
 
 let csrf = '';
 async function api(path, body, method) {
-  const response = await fetch('/api' + path, { method:method || (body ? 'POST':'GET'), credentials:'same-origin', headers:{...(body ? {'content-type':'application/json'}:{}),...(csrf ? {'x-csrf-token':csrf}:{})}, ...(body ? {body:JSON.stringify(body)}:{}) });
+  const response = await fetchWithConnectionError('/api' + path, { method:method || (body ? 'POST':'GET'), credentials:'same-origin', headers:{...(body ? {'content-type':'application/json'}:{}),...(csrf ? {'x-csrf-token':csrf}:{})}, ...(body ? {body:JSON.stringify(body)}:{}) });
   if(response.status===401&&path.startsWith('/admin/'))window.dispatchEvent(new Event('staff-session-expired'));
   return readApiResponse(response);
 }

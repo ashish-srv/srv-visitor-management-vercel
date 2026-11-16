@@ -3,6 +3,7 @@ import {ensureUpgrade} from '../server/migration.js';
 import { database } from '../server/database.js';
 import { makeStore } from '../server/store.js';
 import { createApi } from '../server/api.js';
+import {requestBodyLimit} from '../server/upload-limits.js';
 
 function uploadTooLarge(res,path) {
   res.statusCode=413;
@@ -20,7 +21,7 @@ export default async function handler(req,res) {
     const headers = new Headers();
     for (const [key,value] of Object.entries(req.headers)) if (value !== undefined) headers.set(key,Array.isArray(value)?value.join(','):value);
     const chunks = []; let length=0;
-    const bodyLimit=url.pathname.startsWith('/api/admin/hosts/import')?3000000:(url.pathname==='/api/admin/people/photo'||url.pathname==='/api/public/photos')?800000:100000;
+    const bodyLimit=requestBodyLimit(url.pathname);
     if (!['GET','HEAD'].includes(req.method)) {
       if(req.body !== undefined) chunks.push(Buffer.isBuffer(req.body)?req.body:Buffer.from(typeof req.body==='string'?req.body:JSON.stringify(req.body)));
       else for await (const chunk of req) { length += Buffer.byteLength(chunk); if (length>bodyLimit) {uploadTooLarge(res,url.pathname);return;} chunks.push(Buffer.from(chunk)); }

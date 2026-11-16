@@ -15,3 +15,12 @@ export async function readApiResponse(response) {
   }
   return data;
 }
+
+
+export async function fetchWithConnectionError(url, options) {
+  try {
+    return await fetch(url, options);
+  } catch (cause) {
+    throw new Error('The connection to the app was interrupted. Please check your internet connection and try again.', {cause});
+  }
+}

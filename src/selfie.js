@@ -29,10 +29,10 @@ export function canvasSelfie(source, width = source.videoWidth || source.natural
 }
 
 export async function smallSelfie(file) {
-  if (file.size > 10000000 || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) throw new Error('Choose a JPG, PNG or WebP photo under 10 MB.');
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) throw new Error('Choose a JPG, PNG or WebP photo.');
   let image;
   if (typeof globalThis.createImageBitmap === 'function') {
-    try { image = await globalThis.createImageBitmap(file); } catch { /* Use the image decoder below on older phone browsers. */ }
+    try { image = await globalThis.createImageBitmap(file, {resizeWidth:640,resizeQuality:'high'}); } catch { /* Use the image decoder below on older phone browsers. */ }
   }
   let url;
   try {
@@ -50,4 +50,17 @@ export async function smallSelfie(file) {
     image?.close?.();
     if (url) URL.revokeObjectURL(url);
   }
+}
+
+
+export async function prepareSelfieUpload(data) {
+  if (typeof data !== 'string' || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(data)) throw new Error('Please take or choose the visitor photo again.');
+  if (data.length <= MAX_SELFIE_DATA_LENGTH) return data;
+  const image = await new Promise((resolve, reject) => {
+    const img = document.createElement('img');
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('The photo could not be prepared. Please take it again.'));
+    img.src = data;
+  });
+  return canvasSelfie(image);
 }

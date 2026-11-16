@@ -4,6 +4,7 @@ import sharp from 'sharp';
 import {fail,isUuid,text,sheetText} from './domain.js';
 import {sign,verify,same} from './security.js';
 import {fileConfirmedGuestPhotos} from './guest-photo-folders.js';
+import {VISITOR_PHOTO_DATA_LIMIT} from './upload-limits.js';
 const scope='https://www.googleapis.com/auth/drive.file';
 const historySheetTitle='Visitors';
 const historyColumnCount=28;
@@ -85,7 +86,7 @@ export function createGoogleStorage(db,env,dependencies={}){
    return{connected:true};
   },
   async upload(body,claim){
-   const name=text(body.name,100);if(!isUuid(body.memberId)||!name||typeof body.photoData!=='string'||body.photoData.length>700000)fail(400,'Choose a valid visitor photo.');
+   const name=text(body.name,100);if(!isUuid(body.memberId)||!name||typeof body.photoData!=='string'||body.photoData.length>VISITOR_PHOTO_DATA_LIMIT)fail(400,'Choose a valid visitor photo.');
    const match=body.photoData.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);if(!match)fail(400,'Use a JPG, PNG or WebP photo.');
    let image;try{
     const photo=sharp(Buffer.from(match[2],'base64'),{limitInputPixels:25000000}).rotate().resize(640,640,{fit:'inside',withoutEnlargement:true}).flatten({background:'#fff'});

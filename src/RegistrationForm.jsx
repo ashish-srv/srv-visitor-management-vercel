@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Camera,Check,Plus,Trash2,ArrowRight,ShieldCheck,X} from 'lucide-react';
 import MultiSelect from './MultiSelect.js';
-import {canvasSelfie,smallSelfie} from './selfie.js';
+import {canvasSelfie,smallSelfie,prepareSelfieUpload} from './selfie.js';
 export {smallSelfie} from './selfie.js';
 const blank=()=>({requestKey:crypto.randomUUID(),name:'',email:'',country:'91',dial:'',mobile:'',company:'',designation:'',office:'Pune',registrationType:'individual',members:[],pocIds:[],other:'',purpose:'',privacyConsent:false,whatsappConsent:false,unverifiedReason:'',website:''});
 const phoneOf=f=>'+'+(f.country==='other'?f.dial:f.country)+f.mobile.replace(/[\s()-]/g,'');
@@ -36,7 +36,7 @@ export default function RegistrationPanel({api,assisted=false}){
   if(config.selfiesRequired&&all.some(m=>!photos[m.id]))throw new Error('Capture a selfie for every visitor.');
   let saved={...uploaded};const pending=all.filter(m=>photos[m.id]&&(!saved[m.id]||saved[m.id].name!==m.name));
   if(pending.length){stage='Preparing photo upload';setProgress('Preparing photo upload…');const grant=await api('/public/photos/prepare',{requestKey:form.requestKey,phone:number,privacyConsent:form.privacyConsent,assisted});
-   for(let i=0;i<pending.length;i++){const m=pending[i];stage=`Saving photo ${i+1} of ${pending.length}`;setProgress(stage+'…');const r=await api('/public/photos',{token:grant.token,memberId:m.id,name:m.name,photoData:photos[m.id]});saved[m.id]=r;setUploaded({...saved});}}
+   for(let i=0;i<pending.length;i++){const m=pending[i];stage=`Saving photo ${i+1} of ${pending.length}`;setProgress(stage+'…');const photoData=await prepareSelfieUpload(photos[m.id]);if(photoData!==photos[m.id])setPhotos(p=>({...p,[m.id]:photoData}));const r=await api('/public/photos',{token:grant.token,memberId:m.id,name:m.name,photoData});saved[m.id]=r;setUploaded({...saved});}}
   stage='Registering your visit';setProgress(stage+'…');const result=await api(assisted?'/admin/register':'/public/visits',{...form,phone:number,verificationProof:verified?proof:'',photoIds:all.map(m=>saved[m.id]?.id).filter(Boolean)});setDone(result);
  }catch(e){setError((stage?stage+': ':'')+e.message);}finally{setBusy(false);setProgress('');}}
  function reset(){setPreparingPhotos({});setForm(blank());setPhotos({});setUploaded({});setDone(null);setProof('');setChallenge(null);setCode('');setError('');setVerificationConsent(false);setResendAt(0);}

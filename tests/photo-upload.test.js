@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Readable} from 'node:stream';
-import {canvasSelfie,smallSelfie,MAX_SELFIE_DATA_LENGTH} from '../src/selfie.js';
-import {readApiResponse} from '../src/api-response.js';
+import {canvasSelfie,smallSelfie,prepareSelfieUpload,MAX_SELFIE_DATA_LENGTH} from '../src/selfie.js';
+import {readApiResponse,fetchWithConnectionError} from '../src/api-response.js';
+import {VISITOR_PHOTO_BODY_LIMIT,requestBodyLimit} from '../server/upload-limits.js';
 import handler from '../api/index.js';
 
 function canvasDocument(encode) {
@@ -59,7 +60,7 @@ test('hosting responses show upload-size or timeout errors instead of an unexpec
 });
 
 test('oversized buffered and streamed photo requests return readable JSON before any database or Drive operation',async()=>{
-  const json=JSON.stringify({token:'invalid-test-token',photoData:'A'.repeat(810000)});
+  const json=JSON.stringify({token:'invalid-test-token',photoData:'A'.repeat(VISITOR_PHOTO_BODY_LIMIT+1)});
   for(const buffered of [true,false]) {
     const req=buffered?{body:JSON.parse(json)}:Readable.from([Buffer.from(json.slice(0,400000)),Buffer.from(json.slice(400000))]);
     Object.assign(req,{url:'/api/index.js?route=public/photos',method:'POST',headers:{host:'reception.example','content-type':'application/json'}});
@@ -68,4 +69,39 @@ test('oversized buffered and streamed photo requests return readable JSON before
     assert.equal(res.statusCode,413);assert.match(res.headers['content-type'],/application\/json/);assert.equal(res.headers['cache-control'],'no-store');
     assert.match(JSON.parse(res.body).error,/upload is too large/);
   }
+});
+
+
+test('large original phone photos are accepted and decoded at upload resolution',async()=>{
+ const previous={document:globalThis.document,bitmap:globalThis.createImageBitmap};let requested,closed=false;
+ const mock=canvasDocument(()=>photo('jpeg',160000));globalThis.document=mock.document;
+ globalThis.createImageBitmap=async(file,options)=>{requested={file,options};return{width:640,height:480,close(){closed=true;}};};
+ try{
+  const file={size:45000000,type:'image/jpeg'},result=await smallSelfie(file);
+  assert.equal(requested.file,file);assert.equal(requested.options.resizeWidth,640);assert(result.length<=MAX_SELFIE_DATA_LENGTH);assert(closed);
+ }finally{globalThis.document=previous.document;globalThis.createImageBitmap=previous.bitmap;}
+});
+
+test('a large PNG retained in form state is resized again immediately before upload',async()=>{
+ const previous=globalThis.document,mock=canvasDocument(()=>photo('jpeg',120000));let decoded;
+ globalThis.document={createElement:tag=>tag==='canvas'?mock.document.createElement():{naturalWidth:640,naturalHeight:640,set src(value){decoded=value;queueMicrotask(()=>this.onload());}}};
+ try{
+  const old=photo('png',2200000),result=await prepareSelfieUpload(old);
+  assert.equal(decoded,old);assert(result.length<=MAX_SELFIE_DATA_LENGTH);assert(result.startsWith('data:image/jpeg;'));
+  assert.equal(await prepareSelfieUpload(result),result);
+  await assert.rejects(prepareSelfieUpload('not an image'),/take or choose/);
+ }finally{globalThis.document=previous;}
+});
+
+test('all photo ingress limits accept a resized Safari PNG while normal form limits remain small',()=>{
+ assert.equal(requestBodyLimit('/api/public/photos'),VISITOR_PHOTO_BODY_LIMIT);assert.equal(requestBodyLimit('/api/public/photos/'),VISITOR_PHOTO_BODY_LIMIT);
+ assert(VISITOR_PHOTO_BODY_LIMIT>2200000);assert(VISITOR_PHOTO_BODY_LIMIT<4500000);
+ assert.equal(requestBodyLimit('/api/public/visits'),100000);assert.equal(requestBodyLimit('/api/public/photos/prepare'),100000);
+});
+
+test('Safari Load Failed is explained as a connection interruption without automatically repeating a POST',async()=>{
+ const previous=globalThis.fetch;let calls=0;
+ globalThis.fetch=async()=>{calls++;throw new TypeError('Load failed');};
+ try{await assert.rejects(fetchWithConnectionError('/api/public/photos',{method:'POST'}),error=>/connection to the app was interrupted/.test(error.message)&&error.cause.message==='Load failed');assert.equal(calls,1);}
+ finally{globalThis.fetch=previous;}
 });

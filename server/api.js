@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { defaults, fail, AppError, visitInput, personInput, settingsInput, text, phone, isUuid, sheetText, actionAccess, offices } from './domain.js';
 import { sign, verify, same, adminPasswordMatches, requireOrigin, ipKey, waSignature } from './security.js';
 import {otpReady} from './phone-verification.js';
+import {VISITOR_PHOTO_BODY_LIMIT} from './upload-limits.js';
 import {expiredStorageCookie} from './google-storage.js';
 import { rejectionPrompt } from './messages.js';
 import {parseHostFile,hostWorkbook} from './host-import.js';
@@ -138,7 +139,7 @@ export function createApi(store, env = process.env, dependencies = {}) {
       if(path==='/api/public/photos'&&method==='POST'){
         requireOrigin(request,new URL(env.APP_URL).origin);
         await store.rateLimit('photos:'+ipKey(request,env.SESSION_SECRET),60,600);
-        const b=await parse(request,750000),claim=verify(b.token,env.SESSION_SECRET,'visitor_photos');
+        const b=await parse(request,VISITOR_PHOTO_BODY_LIMIT),claim=verify(b.token,env.SESSION_SECRET,'visitor_photos');
         return json(await storage.upload(b,claim));
       }
       if (path === '/api/public/visits' && method === 'POST') {

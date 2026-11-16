@@ -168,3 +168,23 @@ test('detailed selfies that initially exceed the stored-photo size limit are red
   assert(uploaded);assert(result.size<=200000);
  }finally{await f.close();}
 });
+
+
+test('a real noisy Safari-sized PNG passes the complete photo API and is saved as a small private Drive selfie',async()=>{
+ const f=await fixture();try{
+  await connect(f);let storedPhoto;
+  const storage=createGoogleStorage(f.db,storageEnv,{storageClientFactory:client,fetch:async(url,options)=>{
+   assert(url.startsWith('https://www.googleapis.com/upload/drive/'));
+   const header=Buffer.from('Content-Type: image/webp\r\n\r\n'),start=options.body.indexOf(header)+header.length,end=options.body.lastIndexOf(Buffer.from('\r\n--'));
+   storedPhoto=options.body.subarray(start,end);return Response.json({id:'safari-private-photo'});
+  }});
+  const original=await sharp(randomBytes(640*640*4),{raw:{width:640,height:640,channels:4}}).png().toBuffer();
+  const requestKey=randomUUID(),photoData='data:image/png;base64,'+original.toString('base64');
+  assert(photoData.length>800000,'a real PNG must reproduce the old request-size rejection');assert(photoData.length<2400000);
+  const token=sign({purpose:'visitor_photos',requestKey,exp:Date.now()+60000},env.SESSION_SECRET),app=createApi(f.store,env,{storage});
+  const response=await app(new Request(env.APP_URL+'/api/public/photos',{method:'POST',headers:{origin:env.APP_URL,'content-type':'application/json'},body:JSON.stringify({token,memberId:requestKey,name:'Safari Visitor',photoData})}));
+  assert.equal(response.status,200,JSON.stringify(await response.clone().json()));const result=await response.json();assert(result.size<=200000);
+  assert.equal((await sharp(storedPhoto).metadata()).format,'webp');assert(storedPhoto.length<=200000);
+  const row=(await f.db.query('SELECT file_id,visitor_name FROM visitor_uploads WHERE id=$1',[result.id])).rows[0];assert.equal(row.file_id,'safari-private-photo');assert.equal(row.visitor_name,'Safari Visitor');
+ }finally{await f.close();}
+});
