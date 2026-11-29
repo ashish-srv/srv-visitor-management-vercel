@@ -122,7 +122,7 @@ test('arrival rejection preserves the prior booking decision, never admits the g
   const outcomes=(await f.db.query("SELECT channel FROM jobs WHERE visit_id=$1 AND kind='flow_entry_decision'",[v.id])).rows;
   assert(outcomes.length>0);assert(outcomes.every(j=>j.channel==='email'));
   const wa=(await f.db.query("SELECT payload FROM jobs WHERE visit_id=$1 AND channel='whatsapp' AND kind='flow_arrival_request'",[v.id])).rows;
-  assert.equal(wa.filter(j=>j.payload.body.template.name==='reception_arrival_approval').length,2);assert.equal(wa.filter(j=>j.payload.body.template.name==='reception_visitor_welcome').length,1);
+  assert.equal(wa.filter(j=>j.payload.body.template.name==='reception_visitor_approval').length,2);assert.equal(wa.filter(j=>j.payload.body.template.name==='reception_visitor_arrival').length,1);assert.equal(wa.filter(j=>j.payload.body.template.name==='reception_visitor_welcome').length,1);
  }finally{await f.close();}
 });
 test('Super Admin receives only selected operational copies, with no pass code copied into the entry notification',async()=>{

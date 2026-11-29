@@ -16,7 +16,7 @@ export function flowJobs(v,approvals,s,kind,env,extra={},admins=[]){
   add('email',to,{to,from:{email:s.senderEmail,name:s.senderName},replyTo:s.replyToEmail||s.senderEmail,subject:subject+' · '+v.reference,html:'<div style="font-family:Verdana,Arial,sans-serif;max-width:640px;margin:auto;color:#25272b"><h2>SRV Media</h2>'+html+'<p>Visit reference: '+e(v.reference)+'</p><p>SRV Media</p></div>',...(stage?{_stage:stage}:{})});
  }
  function whatsapp(to,name,values,approval,stage){
-  if(!s.whatsappEnabled||!s.visitWhatsappReady||!to||phones.has(to))return;phones.add(to);
+  if(!s.whatsappEnabled||(stage==='entry_pass'&&!s.visitWhatsappReady)||!to||phones.has(to))return;phones.add(to);
   const components=[{type:'body',parameters:values.map(value=>({type:'text',text:flat(value)}))}];
   if(approval)for(const [index,action]of ['approve','reject'].entries())components.push({type:'button',sub_type:'quick_reply',index:String(index),parameters:[{type:'payload',payload:'rms|'+action+'|'+approval.id+'|'+waSignature(approval.id,env.SESSION_SECRET)}]});
   add('whatsapp',to,{url:'https://graph.facebook.com/'+s.graphVersion+'/'+s.phoneNumberId+'/messages',body:{messaging_product:'whatsapp',to:to.replace(/^\+/,''),type:'template',template:{name,language:{code:s.templateLanguage},components}},...(stage?{_stage:stage}:{})});
@@ -31,7 +31,6 @@ export function flowJobs(v,approvals,s,kind,env,extra={},admins=[]){
    const subject=v.visitor_category==='vip'?'VIP visit registered':'Guest expected on '+when(v.scheduled_at);
    const content=summary+(activeHost?'<p>Please approve or reject the planned visit. Physical entry requires a fresh host response when the visitor arrives.</p>'+controls(a):'<p>This is an informational registration update.</p>');
    for(const to of a.emails)mail(to,subject,content,activeHost?'booking':null);
-   for(const to of a.phones)whatsapp(to,v.visitor_category==='vip'?s.vipAlertTemplate:activeHost?s.bookingRequestTemplate:s.bookingAlertTemplate,[v.visitor_name,v.office_location,when(v.scheduled_at),v.requested_names.join('; '),v.purpose,v.reference],activeHost?a:null,activeHost?'booking':null);
   }
   mail(v.email,'Your visit registration', '<p>Hello '+e(v.visitor_name)+',</p><p>We have received your visit registration.</p>'+summary+'<p>'+ (v.visitor_category==='vip'?'Your visit is pre-approved. Please identify yourself at reception.':'Your host will review the planned visit. An entry pass will be sent after approval. Actual entry also requires confirmation from your host when you arrive.')+'</p>');
  }else if(kind==='booking_decision'){
@@ -55,7 +54,7 @@ export function flowJobs(v,approvals,s,kind,env,extra={},admins=[]){
   adminText=summary+'<p><strong>Arrival verified by:</strong> '+e(v.entry_verified_by)+'<br/><strong>Verified at:</strong> '+e(when(v.entry_verified_at))+'</p>';
   for(const a of approvals){
    for(const to of a.emails)mail(to,adminSubject,adminText+(isHost(a)?'<p>Your guest is at reception. Are you available to receive them? Approve to admit the guest, or reject with a reason.</p>'+controls(a):'<p>The visitor is waiting for host confirmation and has not been checked in.</p>'),isHost(a)?'arrival':null);
-   if(isHost(a))for(const to of a.phones)whatsapp(to,s.arrivalRequestTemplate,[v.visitor_name,v.office_location,v.purpose,v.reference],a,'arrival');
+   for(const to of a.phones)whatsapp(to,isHost(a)?s.requestTemplate:s.arrivalTemplate,[s.officeName,v.visitor_name,v.requested_names.join('; '),v.purpose,v.phone,v.reference],isHost(a)?a:null,isHost(a)?'arrival':null);
   }
   if(s.welcomeEnabled&&v.whatsapp_consent)whatsapp(v.phone,s.welcomeTemplate,[v.visitor_name,v.reference]);
  }else if(kind==='checked_in'||kind==='entry_decision'){

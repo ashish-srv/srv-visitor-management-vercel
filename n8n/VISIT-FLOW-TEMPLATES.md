@@ -1,113 +1,64 @@
-# New entry-flow WhatsApp templates
+# Verified-entry WhatsApp templates
 
-These are proposed templates for the disabled verified-entry feature. Their names and variable order must match the app's **Verified entry** settings. Use the same exact approved language code as the app (currently `en`). Meta must approve the content/category before enabling the new-templates switch.
+Only **one additional template** is required: `reception_entry_pass`. Keep the existing approved templates, body-variable orders and quick-reply buttons unchanged. No new booking, arrival or VIP template is used.
 
-The app sends body variables in the listed order. The two request templates require **Quick reply** buttons at index 0 = **Approve**, index 1 = **Reject**. Workflow 01 supplies signed per-host payloads; do not enter static button payloads or URLs in n8n. Reject opens the existing secure reason form through Workflow 02.
+## New template: reception_entry_pass
 
-## 1. reception_booking_request
-
-Audience: selected hosts; request to approve the planned booking.
+Language: English (`en`, matching the approved language in app settings). Body only; no header variables, footer variables or buttons.
 
 ```text
-*Visit booking request*
-
-{{1}} has registered a visit to the SRV Media {{2}} office.
-*Planned arrival:* {{3}}
-*Person(s) to meet:* {{4}}
-*Purpose:* {{5}}
-*Reference:* {{6}}
-
-Please approve or reject this booking. When the guest arrives, reception will verify their entry pass and ask you to confirm your availability again.
-```
-
-Samples: 1 Ashish Sharma; 2 Pune; 3 1 Dec 2026, 10:30 am IST; 4 Priya Shah; 5 Project meeting; 6 VIS-EXAMPLE0001.
-
-Buttons: **Approve**, **Reject**.
-
-## 2. reception_booking_alert
-
-Audience: fixed recipients who are not selected hosts; information only.
-
-```text
-*Visit registered*
-
-{{1}} has registered a visit to the SRV Media {{2}} office.
-*Planned arrival:* {{3}}
-*Person(s) to meet:* {{4}}
-*Purpose:* {{5}}
-*Reference:* {{6}}
-
-The selected host will review the booking. Reception must verify the entry pass and wait for the host's arrival confirmation before admitting the guest.
-```
-
-Samples and variable order: same as template 1. No buttons.
-
-## 3. reception_entry_pass
-
-Audience: opted-in guest and configured fixed desk recipients after booking approval.
-
-```text
-*Visit entry pass*
+*Your SRV Media entry pass*
 
 Hello {{1}},
-Your SRV Media visit booking has been approved.
+Your visit booking has been approved.
+
 *Visit reference:* {{2}}
-*One-use entry pass:* {{3}}
+*Entry pass:* {{3}}
 *Valid until:* {{4}}
 
-Give this pass at reception when you arrive. Your host will then confirm availability before entry is recorded. Please keep this pass private.
+Please give this one-use pass at reception when you arrive. Your host will confirm availability before you enter.
+
+SRV Media
 ```
 
-Samples: 1 Ashish Sharma; 2 VIS-EXAMPLE0001; 3 482619; 4 14 Dec 2026, 10:30 am IST.
+| Variable | Meaning | Sample |
+| --- | --- | --- |
+| {{1}} | Visitor name | Ashish Sharma |
+| {{2}} | Visit reference | VIS-EXAMPLE0001 |
+| {{3}} | Six-digit entry pass | 482619 |
+| {{4}} | Exact expiry, in IST | 14 Dec 2026, 10:30 am IST |
 
-No buttons. This is a physical-visit pass, valid for 15 days from registration. It is **not** the five-minute phone Authentication template, and the app does not use that template to disguise a long-lived credential. If Meta requires a different category or rejects the design, leave the new WhatsApp switch off and use the email flow until the design is reviewed. Do not simply change the Authentication template's displayed expiry.
+The app sends four body variables in this order. SRV Media is fixed text. The pass expires exactly 15 days after registration, not 15 days after approval; rescheduling does not extend it. It is verified by desk staff and does not itself admit the guest. A fresh host approval on actual arrival is still required.
 
-## 4. reception_arrival_approval
+Submit the proposed content for Meta review. After approval, set **Entry-pass WhatsApp template** to `reception_entry_pass` and turn on **Entry-pass WhatsApp template is approved and ready** under Manage → Messaging & welcome → Desk verification and advance visits. The global WhatsApp switch and visitor consent still apply.
 
-Audience: selected hosts after the desk has verified the visitor's pass.
+Until the pass switch is on, entry passes go by email. The other existing WhatsApp templates continue working when the global WhatsApp switch is on. The stored compatibility key `visitWhatsappReady` now applies only to the entry-pass template.
 
-```text
-*Your guest is at reception*
+This is a physical visit pass, separate from the existing five-minute phone-verification code. Keep the phone-verification template and Workflow 04 unchanged. If Meta asks for a category or content change, review it before enabling the pass switch.
 
-{{1}} is at the SRV Media {{2}} office.
-*Purpose:* {{3}}
-*Visit reference:* {{4}}
+## Existing templates reused without changes
 
-Reception has verified the entry pass. Please confirm whether you are available to receive the guest now. Approve to allow entry, or reject with a reason.
-```
+| Event | Configured template | Body variables, in order | Buttons |
+| --- | --- | --- | --- |
+| Host request after arrival is verified | `requestTemplate`, currently `reception_visitor_approval` | Company, visitor, hosts, purpose, visitor phone, reference | Approve, Reject |
+| Informational arrival alert to fixed recipients | `arrivalTemplate`, currently `reception_visitor_arrival` | Company, visitor, hosts, purpose, visitor phone, reference | None |
+| Booking approved | `approvedTemplate`, currently `reception_visit_approved` | Visitor, company, reference, approving host | None |
+| Booking rejected | `rejectedTemplate`, currently `reception_visit_rejected` | Visitor, company, reference, rejection reason(s) | None |
+| Optional guest welcome after arrival verification | `welcomeTemplate`, currently `reception_visitor_welcome` | Visitor, reference | None |
+| Five-minute mobile verification | `reception_phone_verification` in Workflow 04 | Existing OTP contract | Existing Copy code |
 
-Samples: 1 Ashish Sharma; 2 Pune; 3 Project meeting; 4 VIS-EXAMPLE0001.
+The app respects the existing names configured in Manage. There are no separate booking-request, booking-alert, arrival-request or VIP-template fields.
 
-Buttons: **Approve**, **Reject**. These buttons identify the fresh arrival request, independently of the booking request.
+Quick replies retain Approve at index 0 and Reject at index 1, with signed `rms|` payloads identifying the actual-arrival approval record. A selected host who is also a fixed recipient receives one host request per channel, with no duplicate informational arrival alert. Other fixed recipients receive no approval buttons.
 
-## 5. reception_vip_visit
+## Email-only events
 
-Audience: selected hosts and fixed recipients for a pre-approved VIP booking.
+Advance booking approval requests, booking registration receipts, VIP information, schedule changes, actual-entry confirmations, exit-code requests and checkout confirmations use email. Booking approved/rejected outcomes still use the existing WhatsApp templates for fixed recipients and opted-in guests.
 
-```text
-*VIP visit registered*
+No booking WhatsApp request falsely announces that a future visitor is already at reception. The existing arrival templates are used only after reception verifies actual arrival.
 
-{{1}} is expected at the SRV Media {{2}} office.
-*Planned arrival:* {{3}}
-*Person(s) to meet:* {{4}}
-*Purpose:* {{5}}
-*Reference:* {{6}}
+## Workflows and activation
 
-This VIP visit is pre-approved. Reception will confirm the guest's actual arrival.
-```
+Workflow 01 already delivers the saved email/WhatsApp payloads. Workflow 02 processes the existing signed host buttons. The shared incoming router, CSAT workflows and five-minute OTP sender need no change for this template correction.
 
-Samples and variable order: same as template 1. No buttons.
-
-## Existing templates
-
-Keep these names and parameter counts. Review the approved/rejected wording for booking decisions before activating the new flow:
-
-- `reception_visit_approved`: four body variables = visitor, company, reference, approving host. Suggested neutral wording: “Hello {{1}}, your visit request at {{2}} has been approved. Reference: {{3}}. Approved by: {{4}}. Please follow the reception entry instructions sent separately.”
-- `reception_visit_rejected`: four = visitor, company, reference, reason. Suggested wording: “Hello {{1}}, we are unable to confirm your visit request at {{2}} on this occasion. Reference: {{3}}. Reason: {{4}}. Thank you for your understanding.”
-- `reception_visitor_welcome`: the existing **two** body variables remain visitor name and reference. In the new flow it is sent only after arrival verification and only when welcome messages/guest WhatsApp consent are enabled.
-- `reception_phone_verification`: unchanged five-minute mobile verification, delivered by Workflow 04. It does not approve entry.
-- Existing `reception_visitor_approval` and `reception_visitor_arrival` continue to serve old-flow registrations.
-
-All new-flow WhatsApp messages require the global WhatsApp switch and the new-templates-ready switch. Guest messages also require consent. With the new-templates-ready switch off, the new flow uses email, including entry-pass delivery; old-flow WhatsApp delivery is unaffected.
-
-Actual entry/departure confirmations, schedule changes and exit codes are email-only. No entry/checkout confirmation WhatsApp templates are required. The arrival approval request is the one additional actionable host message when the guest is physically at reception.
+The verified-entry lifecycle remains disabled by default. Follow [the rollout guide](../VISIT-FLOW-UPGRADE.md) for controlled testing and activation; template approval alone does not turn on the lifecycle.

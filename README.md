@@ -97,4 +97,4 @@ This is source preparation only. No live database, GitHub repository, Vercel pro
 
 ## Verified entry upgrade (disabled by default)
 
-See [the rollout and desk guide](VISIT-FLOW-UPGRADE.md) for Staff accounts, saved profiles, 15-day entry passes, fresh host approval on arrival and email-only departures. The new flow requires both server and application switches. Existing visits and CSAT integrations retain their original behavior. Draft WhatsApp contracts are in [the new template guide](n8n/VISIT-FLOW-TEMPLATES.md).
+See [the rollout and desk guide](VISIT-FLOW-UPGRADE.md) for Staff accounts, saved profiles, 15-day entry passes, fresh host approval on arrival and email-only departures. The new flow requires both server and application switches. Existing visits and CSAT integrations retain their original behavior. Only the entry pass needs a new WhatsApp template; existing templates handle arrival requests, fixed alerts, decisions and welcome. See [the entry-pass template and mappings](n8n/VISIT-FLOW-TEMPLATES.md).

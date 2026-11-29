@@ -13,7 +13,7 @@ export const defaults = {
   requestTemplate: 'reception_visitor_approval',
   arrivalTemplate: 'reception_visitor_arrival',
   approvedTemplate: 'reception_visit_approved', rejectedTemplate: 'reception_visit_rejected',
-  visitFlowEnabled:false, visitWhatsappReady:false, bookingRequestTemplate:'reception_booking_request', bookingAlertTemplate:'reception_booking_alert', entryPassTemplate:'reception_entry_pass', arrivalRequestTemplate:'reception_arrival_approval', vipAlertTemplate:'reception_vip_visit',
+  visitFlowEnabled:false, visitWhatsappReady:false, entryPassTemplate:'reception_entry_pass',
   welcomeTemplate: 'reception_visitor_welcome', approvalHours: 24, selfiesRequired:false
 };
 export class AppError extends Error { constructor(status, message) { super(message); this.status = status; } }
@@ -114,10 +114,11 @@ export function actionAccess(visit, approval) {
 }
 export function settingsInput(body) {
   const value = { ...defaults };
-  for (const key of ['officeName', 'senderName', 'welcomeText', 'wifiName', 'wifiPassword', 'requestTemplate', 'arrivalTemplate', 'approvedTemplate', 'rejectedTemplate', 'welcomeTemplate', 'templateLanguage', 'phoneNumberId', 'graphVersion','bookingRequestTemplate','bookingAlertTemplate','entryPassTemplate','arrivalRequestTemplate','vipAlertTemplate']) value[key] = text(body[key] ?? value[key], key === 'welcomeText' ? 3000 : 200);
+  for (const key of ['officeName', 'senderName', 'welcomeText', 'wifiName', 'wifiPassword', 'requestTemplate', 'arrivalTemplate', 'approvedTemplate', 'rejectedTemplate', 'welcomeTemplate', 'templateLanguage', 'phoneNumberId', 'graphVersion','entryPassTemplate']) value[key] = text(body[key] ?? value[key], key === 'welcomeText' ? 3000 : 200);
   for (const key of ['enabled', 'emailEnabled', 'whatsappEnabled', 'welcomeEnabled', 'selfiesRequired','visitFlowEnabled','visitWhatsappReady']) value[key] = body[key] === true;
   if(value.visitFlowEnabled&&!value.emailEnabled)fail(400,'The verified-entry flow requires email notifications.');
-  if(value.visitWhatsappReady&&['bookingRequestTemplate','bookingAlertTemplate','entryPassTemplate','arrivalRequestTemplate','vipAlertTemplate'].some(k=>!/^[a-z0-9_]+$/.test(value[k])))fail(400,'Enter the approved visit-flow template names.');
+  // Keep this stored flag for compatibility; it controls only the additional entry-pass template.
+  if(value.visitWhatsappReady&&!/^[a-z0-9_]+$/.test(value.entryPassTemplate))fail(400,'Enter the approved entry-pass template name.');
   value.senderEmail = email(body.senderEmail); value.replyToEmail = email(body.replyToEmail);
   value.approvalHours = Number(body.approvalHours || 24);
   if (!Number.isInteger(value.approvalHours) || value.approvalHours < 1 || value.approvalHours > 72) fail(400, 'Approval links must expire within 1–72 hours.');
