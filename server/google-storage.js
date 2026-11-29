@@ -7,7 +7,7 @@ import {fileConfirmedGuestPhotos} from './guest-photo-folders.js';
 import {VISITOR_PHOTO_DATA_LIMIT} from './upload-limits.js';
 const scope='https://www.googleapis.com/auth/drive.file';
 const historySheetTitle='Visitors';
-const historyColumnCount=28;
+const historyColumnCount=36;
 export function storageSettings(env){return {clientId:env.GOOGLE_STORAGE_CLIENT_ID||env.GOOGLE_CLIENT_ID,clientSecret:env.GOOGLE_STORAGE_CLIENT_SECRET||env.GOOGLE_CLIENT_SECRET,redirectUri:env.APP_URL.replace(/\/$/,'')+'/api/storage/google/callback'};}
 export function seal(value,secret){const iv=randomBytes(12),key=createHash('sha256').update('visitor-google:'+secret).digest(),cipher=createCipheriv('aes-256-gcm',key,iv);const data=Buffer.concat([cipher.update(value,'utf8'),cipher.final()]);return Buffer.concat([iv,cipher.getAuthTag(),data]).toString('base64url');}
 export function unseal(value,secret){const b=Buffer.from(value,'base64url'),cipher=createDecipheriv('aes-256-gcm',createHash('sha256').update('visitor-google:'+secret).digest(),b.subarray(0,12));cipher.setAuthTag(b.subarray(12,28));return Buffer.concat([cipher.update(b.subarray(28)),cipher.final()]).toString();}
@@ -47,12 +47,14 @@ export function createGoogleStorage(db,env,dependencies={}){
   return {folderId:folder.id,sheetId:sheet.id};
  }
  async function ensureRowCapacity(token,spreadsheetId,lastRow){
-  const path=`sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}`;
+  const path='sheets.googleapis.com/v4/spreadsheets/'+spreadsheetId;
   const meta=await google(token,path+'?fields=sheets.properties');
   const sheet=meta.sheets?.find(item=>item.properties.title===historySheetTitle)?.properties;
   if(!sheet)fail(502,'The Visitors tab is missing from the history Sheet.');
-  if(sheet.gridProperties.rowCount>=lastRow)return;
-  await google(token,path+':batchUpdate',jsonOptions({requests:[{appendDimension:{sheetId:sheet.sheetId,dimension:'ROWS',length:Math.ceil((lastRow-sheet.gridProperties.rowCount)/1000)*1000}}]}));
+  const requests=[];
+  if((sheet.gridProperties.columnCount||0)<historyColumnCount)requests.push({appendDimension:{sheetId:sheet.sheetId,dimension:'COLUMNS',length:historyColumnCount-(sheet.gridProperties.columnCount||0)}});
+  if(sheet.gridProperties.rowCount<lastRow)requests.push({appendDimension:{sheetId:sheet.sheetId,dimension:'ROWS',length:Math.ceil((lastRow-sheet.gridProperties.rowCount)/1000)*1000}});
+  if(requests.length)await google(token,path+':batchUpdate',jsonOptions({requests}));
  }
  async function removeAbandoned(token){
   // Keep the row locked until Drive confirms deletion so registration cannot claim it concurrently.
@@ -138,15 +140,15 @@ export function createGoogleStorage(db,env,dependencies={}){
     // Row identity is permanent member UUID. Re-read IDs on retries; writes use RAW, never formulas.
     const known=await google(token,base+encodeURIComponent('Visitors!A:A'));
     const indices=new Map((known.values||[]).slice(1).map((v,i)=>[v[0],i+2]));let next=(known.values||[]).length+1;next=Math.max(next,2);
-    const data=[{range:'Visitors!A1:AB1',values:[['Member ID','Visit reference','Visitor name','Lead visitor','Office','Company','Designation','People','Registered at (ISO)','Email','Phone','Hosts','Purpose','Approval','Decision by','Decision at (ISO)','Phone verification','Privacy acknowledgment','WhatsApp consent','Drive file ID','Photo name','Departure (ISO)','Checkout recorded at (ISO)','Checked out by','Checkout channel','Host responses','Decision reasons','Phone verified at (ISO)']]}];
-    const responses=(await db.query('SELECT visit_id,name,decision,reason,decided_at FROM approvals WHERE visit_id=ANY($1::uuid[]) AND \'poc\'=ANY(roles)',[rows.map(r=>r.visit_id)])).rows;
+    const data=[{range:'Visitors!A1:AJ1',values:[['Member ID','Visit reference','Visitor name','Lead visitor','Office','Company','Designation','People','Registered at (ISO)','Email','Phone','Hosts','Purpose','Approval','Decision by','Decision at (ISO)','Phone verification','Privacy acknowledgment','WhatsApp consent','Drive file ID','Photo name','Departure (ISO)','Checkout recorded at (ISO)','Checked out by','Checkout channel','Host responses','Decision reasons','Phone verified at (ISO)','Visitor category','Profile ID','Original schedule (ISO)','Current schedule (ISO)','Entry status','Actual entry (ISO)','Entry verified by','Entry verified at (ISO)']]}];
+    const responses=(await db.query('SELECT visit_id,name,decision,reason,decided_at,stage FROM approvals WHERE visit_id=ANY($1::uuid[]) AND \'poc\'=ANY(roles)',[rows.map(r=>r.visit_id)])).rows;
     for(const job of rows){
      const visit=first(await db.query('SELECT * FROM visits WHERE id=$1',[job.visit_id]));
      const members=(await db.query('SELECT * FROM visit_members WHERE visit_id=$1 ORDER BY is_lead DESC,name',[job.visit_id])).rows;
-     for(const m of members){let row=indices.get(m.id);if(!row){row=next++;indices.set(m.id,row);}data.push({range:`Visitors!A${row}:AB${row}`,values:[[m.id,visit.reference,m.name,m.is_lead?'Yes':'No',visit.office_location,visit.company,visit.designation,visit.group_size,new Date(visit.created_at).toISOString(),m.is_lead?visit.email:'',m.is_lead?visit.phone:'',visit.requested_names.join('; '),visit.purpose,visit.status,visit.finalized_by||'',visit.finalized_at?new Date(visit.finalized_at).toISOString():'',m.is_lead?visit.verification_status:'not verified',visit.privacy_consent?'Yes':'No',visit.whatsapp_consent?'Yes':'No',m.drive_file_id,m.photo_name,m.checked_out_at?new Date(m.checked_out_at).toISOString():'',m.checkout_recorded_at?new Date(m.checkout_recorded_at).toISOString():'',m.checked_out_by||'',m.checkout_channel||'',responses.filter(a=>a.visit_id===visit.id).map(a=>`${a.name}: ${a.decision}`).join('; '),responses.filter(a=>a.visit_id===visit.id&&a.reason).map(a=>`${a.name}: ${a.reason}`).join('; '),m.is_lead&&visit.phone_verified_at?new Date(visit.phone_verified_at).toISOString():''].map(sheetText)]});}
+     for(const m of members){let row=indices.get(m.id);if(!row){row=next++;indices.set(m.id,row);}data.push({range:`Visitors!A${row}:AJ${row}`,values:[[m.id,visit.reference,m.name,m.is_lead?'Yes':'No',visit.office_location,visit.company,visit.designation,visit.group_size,new Date(visit.created_at).toISOString(),m.is_lead?visit.email:'',m.is_lead?visit.phone:'',visit.requested_names.join('; '),visit.purpose,visit.status,visit.finalized_by||'',visit.finalized_at?new Date(visit.finalized_at).toISOString():'',m.is_lead?visit.verification_status:'not verified',visit.privacy_consent?'Yes':'No',visit.whatsapp_consent?'Yes':'No',m.drive_file_id,m.photo_name,m.checked_out_at?new Date(m.checked_out_at).toISOString():'',m.checkout_recorded_at?new Date(m.checkout_recorded_at).toISOString():'',m.checked_out_by||'',m.checkout_channel||'',responses.filter(a=>a.visit_id===visit.id).map(a=>`${a.name} (${a.stage}): ${a.decision}`).join('; '),responses.filter(a=>a.visit_id===visit.id&&a.reason).map(a=>`${a.name} (${a.stage}): ${a.reason}`).join('; '),m.is_lead&&visit.phone_verified_at?new Date(visit.phone_verified_at).toISOString():'',visit.visitor_category||'regular',visit.profile_id||'',visit.original_scheduled_at?new Date(visit.original_scheduled_at).toISOString():'',visit.scheduled_at?new Date(visit.scheduled_at).toISOString():'',visit.entry_state||'legacy',m.checked_in_at?new Date(m.checked_in_at).toISOString():'',visit.entry_verified_by||'',visit.entry_verified_at?new Date(visit.entry_verified_at).toISOString():''].map(sheetText)]});}
     }
     try{
-     if(next>1001)await ensureRowCapacity(token,r.sheet_id,next-1);
+     await ensureRowCapacity(token,r.sheet_id,next-1);
      await google(token,`sheets.googleapis.com/v4/spreadsheets/${r.sheet_id}/values:batchUpdate`,jsonOptions({valueInputOption:'RAW',data}));
      for(const job of rows){await db.query('UPDATE sheet_outbox SET synced_generation=$1,error=\'\',retry_after=null WHERE visit_id=$2',[job.generation,job.visit_id]);synced++;}
     }catch{for(const job of rows)await db.query("UPDATE sheet_outbox SET error='Google Sheet copy needs a retry. Check the storage connection and APIs.',retry_after=now()+interval '5 minutes' WHERE visit_id=$1",[job.visit_id]);return{synced:0,retry:true};}

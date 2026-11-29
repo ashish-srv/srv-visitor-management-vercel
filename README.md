@@ -1,6 +1,6 @@
 # SRV Media Visitor Centre
 
-Vercel-ready visitor registration and management app, with Neon PostgreSQL records and n8n email/WhatsApp delivery. Verdana, SRV branding, responsive laptop/tablet/mobile layouts. The visitor form needs no login; management supports Google Workspace sign-in with Super Admin, Admin and Application User roles, plus owner password recovery during setup.
+Vercel-ready visitor registration and management app, with Neon PostgreSQL records and n8n email/WhatsApp delivery. Verdana, SRV branding, responsive laptop/tablet/mobile layouts. The visitor form needs no login; management supports Google Workspace sign-in with Super Admin, Admin, Application User and Staff / Desk User roles, plus owner password recovery during setup.
 
 See [APP-UPGRADE-SETUP.md](APP-UPGRADE-SETUP.md) for the office/group/checkout upgrade, private Google storage setup and the intentionally disabled OTP integration.
 
@@ -46,7 +46,7 @@ If you upload the parent project instead, set Vercel's **Root Directory** to `re
 
 An optional `ADMIN_PASSWORD_HASH` in scrypt format overrides `ADMIN_PASSWORD`. The included helper can produce one, but it is not required for deployment. The `.env.example` contains placeholders only. Do not upload actual environment files or credentials.
 
-5. Deploy/redeploy after setting environment variables. Open `/manage` and sign in with `ADMIN_PASSWORD` through owner recovery access. To enable Google sign-in, existing installations must also run `db/004-google-users.sql`; follow [GOOGLE-LOGIN-SETUP.md](GOOGLE-LOGIN-SETUP.md) and add an active Google Super Admin before disabling password access. Assign Admin permissions in Manage → Application Users. Keep the recovery password private; use a separate `MANAGE_PASSWORD` if delegating history deletion.
+5. Deploy/redeploy after setting environment variables. Open `/manage` and sign in with `ADMIN_PASSWORD` through owner recovery access. To enable Google sign-in, existing installations must also run `db/004-google-users.sql`; follow [GOOGLE-LOGIN-SETUP.md](GOOGLE-LOGIN-SETUP.md) and add an active Google Super Admin before disabling password access. Assign Admin permissions in Manage → Application Users. Keep the recovery password private. Routine history deletion is disabled.
 6. Manage → People & recipients: add POCs and fixed recipients. Mark each person's role and active status. Email and phone can be blank for POCs. At least one fixed recipient must be reachable on an enabled channel before registration can open.
 7. Import/configure the n8n workflows described in [n8n/SETUP.md](n8n/SETUP.md). Set the exact authorized sender alias under Manage → Messaging & welcome. The WhatsApp switch enables host requests, fixed-recipient alerts and opted-in visitor messages; welcome messages also require the welcome switch. Do not enable WhatsApp until all selected templates are approved and configured. Settings can be saved with registration closed during setup. Opening registration requires a valid `N8N_WEBHOOK_SECRET` as well as the application origin/session configuration; the UI names missing variables. Immediate sending needs `N8N_DISPATCH_URL`.
 8. Enable **Accept visitor registrations**. Opening the form never requires a management password. Share `/` as the form URL. The management sidebar generates a QR for the actual deployed origin.
@@ -77,8 +77,8 @@ The visitor list loads photos lazily and shows initials when no image is present
 - Submission saves the visit and notification jobs before contacting n8n. The dispatch webhook acknowledges immediately. An hourly recovery trigger handles missed dispatches; it does not delay the initial send. If n8n is down, the visit remains recorded and pending sends remain queued. n8n must be hosted separately and stay online.
 - Free hosting and database quotas still apply. Neon can sleep when idle and wake for queries. Keep the dashboard refresh manual to avoid keeping free database compute active unnecessarily. These are not uptime guarantees. Vercel Hobby's personal/non-commercial eligibility restriction remains applicable.
 - Email/WhatsApp `sent` means provider acceptance, not read/delivered confirmation. Delivery/read receipts are not implemented. A provider timeout or unconfirmed result is `unknown`; check provider records before any resend. Only definite failures have the app's guarded retry action (maximum three attempts).
-- Approval links expire after the configured 1–72 hours. Expiry does not automatically reject a visit. Pending requests remain visible; automated escalation/expiry is not included.
-- Deletion includes Pending, Approved and Rejected visit records and dependent approval, audit and queued job records. The date range uses check-in dates in IST and includes both dates. The scrollable preview lists each visitor, reference, IST check-in time and status, with counts by status. All entries start selected; select/deselect individual entries, use Select all or Clear selection, then confirm deletion. Only the selected entries are deleted. It is blocked while matching notifications are actively sending; abandoned worker claims expire after ten minutes. Approval links and queued notifications for deleted visits can no longer be used. A minimal non-visitor deletion audit remains. Sent messages, n8n execution data and database backups have separate retention.
+- Legacy approval links use the configured 1–72 hour lifetime. Verified-entry booking/arrival links use the original 15-day registration window; actual-arrival decisions also require verification from today. Expiry does not automatically reject a visit.
+- Visit history is retained; routine deletion and the old cleanup API are disabled. Email, WhatsApp, n8n execution data and database backups have their own retention.
 - Authorized staff can see visitor information and the welcome settings. Guest Wi-Fi credentials should be for the guest network. Successful n8n execution payloads are not retained by the supplied workflow settings; error executions can still contain private data, so set appropriate n8n retention.
 
 ## Verification included with these files
@@ -94,3 +94,7 @@ The visitor list loads photos lazily and shows initials when no image is present
 - [n8n webhooks](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.webhook/)
 
 This is source preparation only. No live database, GitHub repository, Vercel project, Meta template or n8n workflow was created or changed by preparing these files.
+
+## Verified entry upgrade (disabled by default)
+
+See [the rollout and desk guide](VISIT-FLOW-UPGRADE.md) for Staff accounts, saved profiles, 15-day entry passes, fresh host approval on arrival and email-only departures. The new flow requires both server and application switches. Existing visits and CSAT integrations retain their original behavior. Draft WhatsApp contracts are in [the new template guide](n8n/VISIT-FLOW-TEMPLATES.md).

@@ -1,3 +1,4 @@
+import {requireOffice,scopedFilters} from './visit-access.js';
 import { randomBytes } from 'node:crypto';
 import { defaults, fail, AppError, visitInput, personInput, settingsInput, text, phone, isUuid, sheetText, actionAccess, offices } from './domain.js';
 import { sign, verify, same, adminPasswordMatches, requireOrigin, ipKey, waSignature } from './security.js';
@@ -43,6 +44,7 @@ async function session(request, env, store, mutation = false) {
   return {...claim,user:recoveryUser()};
 }
 function routePermission(path){
+  if(path.startsWith('/api/admin/desk'))return 'desk_access';
   if(path.startsWith('/api/admin/member-photo/'))return 'view_photos';
   if(path==='/api/admin/register')return 'register_visitors';
   if(path==='/api/admin/checkout')return 'check_out_visitors';
@@ -86,13 +88,15 @@ export function createApi(store, env = process.env, dependencies = {}) {
   const storage=dependencies.storage||store.googleStorage;
   async function authorizePhotoUpload(request, body) {
     const number = phone(body.phone);
-    if (!isUuid(body.requestKey) || !number || body.privacyConsent !== true) {
+    if (!isUuid(body.requestKey) || !number&&!body.assisted || body.privacyConsent !== true) {
       fail(400, 'Enter your mobile number and acknowledge the visitor privacy notice before taking photos.');
     }
     if (!(await store.settings()).enabled) fail(503, 'Visitor registration is closed.');
     if (body.assisted) {
       const current = await session(request, env, store, true);
       if (!hasPermission(current.user, 'register_visitors')) fail(403, 'Reception access is required.');
+      if(current.user.role==='staff')requireOffice(current.user,body.office);
+      if(!number&&!(await store.settings()).visitFlowEnabled)fail(400,'Enter a mobile number before photo upload.');
     }
     if (!(await storage.status()).connected) fail(503, 'Google Drive photo storage has not been connected.');
     return {purpose:'visitor_photos', requestKey:body.requestKey, exp:Date.now() + 1800000};
@@ -125,7 +129,7 @@ export function createApi(store, env = process.env, dependencies = {}) {
       }
       if (path === '/api/public/config' && method === 'GET') {
         const s=await store.settings(),people=await store.people(),google=await storage.status();
-        return json({officeName:s.officeName,enabled:s.enabled,whatsappEnabled:s.whatsappEnabled,offices,otpEnabled:otpReady(env),selfiesRequired:s.selfiesRequired,selfiesAvailable:google.connected,
+        return json({officeName:s.officeName,enabled:s.enabled,whatsappEnabled:s.whatsappEnabled,visitFlowEnabled:s.visitFlowEnabled&&env.VISIT_FLOW_READY==='true',offices,otpEnabled:otpReady(env),selfiesRequired:s.selfiesRequired,selfiesAvailable:google.connected,
           pocs:people.filter(p=>p.active&&p.is_poc).map(({id,name,designation,department,photo_url,offices})=>({id,name,designation,department,photo_url,offices}))});
       }
       if(path==='/api/public/phone/send'&&method==='POST'){
@@ -168,7 +172,10 @@ export function createApi(store, env = process.env, dependencies = {}) {
       if(path==='/api/checkout/confirm'&&method==='POST'){
         requireOrigin(request,new URL(env.APP_URL).origin);
         const body=await parse(request),claim=verify(body.token,env.SESSION_SECRET,'checkout');
-        const result=await store.checkout(claim,body);background();await dispatch(env);return json(result);
+        const v=await store.getVisit(claim.visitId);
+        const result=v.flow_version===2?await store.hostExit(claim,body):await store.checkout(claim,body);
+        const view=v.flow_version===2?await store.checkoutView(claim):null;
+        background();await dispatch(env);return json(view?{...view,...result}:result);
       }
       if (path === '/api/login' && method === 'POST') {
         requireOrigin(request,new URL(env.APP_URL).origin);
@@ -204,7 +211,20 @@ export function createApi(store, env = process.env, dependencies = {}) {
       }
       if (path.startsWith('/api/admin/')) {
         const current=await session(request,env,store,method !== 'GET'),actor=current.user.email||current.user.name;
+        const scope=scopedFilters(Object.fromEntries(url.searchParams),current.user);
         if(!hasPermission(current.user,routePermission(path)))fail(403,'Your role does not have permission for this action.');
+        if(path==='/api/admin/desk'&&method==='GET')return json(await store.deskList(Object.fromEntries(url.searchParams),current.user));
+        if(path==='/api/admin/desk/profiles'&&method==='GET')return json(await store.lookupProfiles(url.searchParams.get('search'),current.user));
+        const profilePhoto=path.match(/^\/api\/admin\/desk\/profile-photo\/([a-f0-9-]+)$/);
+        if(profilePhoto&&method==='GET'){if(!hasPermission(current.user,'view_photos'))fail(403,'Private photo access is required.');const file=await store.profilePhoto(profilePhoto[1],current.user);return new Response(await storage.photo(file.drive_file_id),{headers:{'content-type':'image/webp','cache-control':'private, no-store'}});}
+        if(path==='/api/admin/desk/visit'&&method==='GET')return json(await store.deskDetail(url.searchParams.get('id'),current.user));
+        if(['/api/admin/desk/entry','/api/admin/desk/exit','/api/admin/desk/schedule'].includes(path)&&method==='POST'){
+          const body=await parse(request),key=path.endsWith('/schedule')?'reschedule_visits':'manage_attendance';
+          if(!hasPermission(current.user,key))fail(403,'Your role cannot perform this desk action.');
+          await store.rateLimit('desk-pass:'+ipKey(request,env.SESSION_SECRET),40,600);
+          const result=path.endsWith('/entry')?await store.verifyEntry(body.visitId,body,current.user):path.endsWith('/exit')?await store.deskExit(body.visitId,body,current.user):await store.reschedule(body.visitId,body,current.user);
+          background();await dispatch(env);return json(result);
+        }
         if(path==='/api/admin/users'&&method==='GET')return json(await store.appUsers());
         if(path==='/api/admin/users/people'&&method==='GET')return json(await store.appUserPeople());
         if(path==='/api/admin/users'&&method==='PUT')return json(await store.saveAppUser(await parse(request),current.user));
@@ -215,19 +235,21 @@ export function createApi(store, env = process.env, dependencies = {}) {
           if(path==='/api/admin/storage/sync'&&method==='POST'){await store.queueMirrorBackfill();background();return json({queued:true});}
         }
         if(path==='/api/admin/register'&&method==='POST'){
-          const result=await store.createVisit(visitInput(await parse(request)),{staff:true,actor,otpActive:otpReady(env),enforceConsent:true});background();await dispatch(env);return json(result,201);
+          const input=visitInput(await parse(request),{staff:true});requireOffice(current.user,input.office);if(!(await store.settings()).visitFlowEnabled&&(!input.phone||!input.email))fail(400,'The original registration flow requires an email and mobile number.');
+          const result=await store.createVisit(input,{staff:true,user:current.user,actor,otpActive:otpReady(env),enforceConsent:true});background();await dispatch(env);return json(result,201);
         }
         if(path==='/api/admin/checkout'&&method==='POST'){
           const body=await parse(request);if(!isUuid(body.visitId))fail(400,'Invalid visit.');
-          const result=await store.checkout({visitId:body.visitId},body,actor);background();await dispatch(env);return json(result);
+          const visit=await store.getVisit(body.visitId);requireOffice(current.user,visit.office_location);
+          const result=visit.flow_version===2?await store.deskExit(body.visitId,body,current.user):await store.checkout({visitId:body.visitId},body,actor);background();await dispatch(env);return json(result);
         }
         const photo=path.match(/^\/api\/admin\/member-photo\/([a-f0-9-]+)$/);
-        if(photo&&method==='GET'&&isUuid(photo[1])){const file=await store.visitorPhoto(photo[1]);return new Response(await storage.photo(file.drive_file_id),{headers:{'content-type':'image/webp','cache-control':'private, no-store','x-content-type-options':'nosniff'}});}
-        if (path === '/api/admin/stats' && method === 'GET') return json(await store.stats(Object.fromEntries(url.searchParams)));
+        if(photo&&method==='GET'&&isUuid(photo[1])){await store.authorizeMember(photo[1],current.user);const file=await store.visitorPhoto(photo[1]);return new Response(await storage.photo(file.drive_file_id),{headers:{'content-type':'image/webp','cache-control':'private, no-store','x-content-type-options':'nosniff'}});}
+        if (path === '/api/admin/stats' && method === 'GET') return json(await store.stats(scope));
         if (path === '/api/admin/setup' && method === 'GET') return json(setupStatus(env));
         if (path === '/api/admin/filter-options' && method === 'GET') return json(await store.filterOptions());
         if (path === '/api/admin/settings' && method === 'GET') return json(await store.settings());
-        if(path==='/api/admin/settings'&&method==='PUT'){const settings=settingsInput(await parse(request));if(settings.selfiesRequired&&!(await storage.status()).connected)fail(400,'Connect Google storage before requiring visitor selfies.');return json(await store.saveSettings(settings,actor));}
+        if(path==='/api/admin/settings'&&method==='PUT'){const settings=settingsInput(await parse(request));if(settings.visitFlowEnabled&&env.VISIT_FLOW_READY!=='true')fail(503,'Complete the visit-flow rollout, then set VISIT_FLOW_READY=true before enabling verified entry.');if(settings.selfiesRequired&&!(await storage.status()).connected)fail(400,'Connect Google storage before requiring visitor selfies.');return json(await store.saveSettings(settings,actor));}
         if (path === '/api/admin/people' && method === 'GET') return json(await store.people());
         if (path === '/api/admin/people' && method === 'PUT') return json(await store.savePerson(personInput(await parse(request)),actor));
         if(path==='/api/admin/hosts/template'&&method==='GET')return new Response(await hostWorkbook(),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="SRV_Host_Upload_Template.xlsx"','cache-control':'no-store'}});
@@ -252,17 +274,17 @@ export function createApi(store, env = process.env, dependencies = {}) {
           try{if(previous.photo_url&&previous.photo_url!==uploaded&&!await store.photoInUse(previous.photo_url))await removeHeadshot(previous.photo_url,env);}catch{}
           return json(person);
         }
-        if (path === '/api/admin/visits' && method === 'GET') return json(await store.list(Object.fromEntries(url.searchParams),url.searchParams.get('page')));
+        if (path === '/api/admin/visits' && method === 'GET') return json(await store.list(scope,url.searchParams.get('page')));
         const detail = path.match(/^\/api\/admin\/visits\/([a-f0-9-]+)$/);
-        if (detail && method === 'GET' && isUuid(detail[1])) return json(await store.detail(detail[1]));
+        if (detail && method === 'GET' && isUuid(detail[1])) {requireOffice(current.user,(await store.getVisit(detail[1])).office_location);return json(await store.detail(detail[1]));}
         if (path === '/api/admin/dispatch' && method === 'POST') { await dispatch(env); return json({ queued:true }); }
-        if (path === '/api/admin/retry' && method === 'POST') { const body = await parse(request); if (!isUuid(body.id)) fail(400,'Invalid job.'); const result = await store.retryJob(body.id,actor); background();await dispatch(env); return json(result); }
+        if (path === '/api/admin/retry' && method === 'POST') { const body = await parse(request); if (!isUuid(body.id)) fail(400,'Invalid job.'); await store.authorizeJob(body.id,current.user); const result = await store.retryJob(body.id,actor); background();await dispatch(env); return json(result); }
         if(path.startsWith('/api/admin/cleanup'))fail(410,'Visit history is retained permanently. Deletion from the application is disabled.');
         if (path === '/api/admin/export' && method === 'GET') {
-          const {rows} = await store.list(Object.fromEntries(url.searchParams),1,true);
-          const columns = ['Reference','Check-in (IST)','Visitor','Email','Phone','Person(s) to meet','Purpose','Status','Decision by','Decision time (IST)','WhatsApp consent','Final decision','Decision source','Office','Company','Designation','Registration type','People','Phone verification','Onsite people'];
+          const {rows} = await store.list(scope,1,true);
+          const columns = ['Reference','Registered (IST)','Visitor','Email','Phone','Person(s) to meet','Purpose','Status','Decision by','Decision time (IST)','WhatsApp consent','Final decision','Decision source','Office','Company','Designation','Registration type','People','Phone verification','Onsite people','Visitor category','Scheduled arrival (IST)','Entry status','Actual entry (IST)','Entry verified by','Entry verified at (IST)'];
           const date = value => value ? new Date(value).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',hour12:false}) : '';
-          const records = rows.map(v => [v.reference,date(v.created_at),v.visitor_name,v.email,v.phone,v.requested_names.join('; '),v.purpose,v.status,v.finalized_by,date(v.finalized_at),v.whatsapp_consent?'Yes':'No',v.is_final?'Yes':'No',v.decision_source||'none',v.office_location,v.company,v.designation,v.registration_type,v.group_size,v.verification_status,v.onsite_count]);
+          const records = rows.map(v => [v.reference,date(v.created_at),v.visitor_name,v.email,v.phone,v.requested_names.join('; '),v.purpose,v.status,v.finalized_by,date(v.finalized_at),v.whatsapp_consent?'Yes':'No',v.is_final?'Yes':'No',v.decision_source||'none',v.office_location,v.company,v.designation,v.registration_type,v.group_size,v.verification_status,v.onsite_count,v.visitor_category,date(v.scheduled_at),v.entry_state,date(v.entered_at),v.entry_verified_by,date(v.entry_verified_at)]);
           const stamp = new Date().toISOString().slice(0,10);
           if (url.searchParams.get('format') === 'xlsx') {
             const ExcelJS = (await import('exceljs')).default;
@@ -271,7 +293,7 @@ export function createApi(store, env = process.env, dependencies = {}) {
             sheet.getRow(1).font = {bold:true,color:{argb:'FFFFFFFF'},name:'Verdana'};
             sheet.getRow(1).fill = {type:'pattern',pattern:'solid',fgColor:{argb:'FF981922'}};
             sheet.columns.forEach((c,i) => { c.width = i===6 ? 50 : 25; });
-            sheet.views = [{state:'frozen',ySplit:1}]; sheet.autoFilter = {from:'A1',to:'T1'};
+            sheet.views = [{state:'frozen',ySplit:1}]; sheet.autoFilter = {from:'A1',to:'Z1'};
             const members=book.addWorksheet('Visitors and departures');members.addRow(['Visit reference','Office','Visitor','Lead visitor','Departure (IST)','Recorded (IST)','Checked out by','Channel','Drive file ID','Photo name']);
             for(const m of await store.membersFor(rows.map(v=>v.id)))members.addRow([m.reference,m.office_location,m.name,m.is_lead?'Yes':'No',date(m.checked_out_at),date(m.checkout_recorded_at),m.checked_out_by||'',m.checkout_channel||'',m.drive_file_id,m.photo_name].map(sheetText));
             members.columns.forEach(c=>{c.width=28;});

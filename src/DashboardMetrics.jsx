@@ -2,7 +2,7 @@ import React from 'react';
 import { ArrowRight, CheckCircle2, Clock3, Users, XCircle } from 'lucide-react';
 
 const metrics = [
-  ['year_people', 'Visitors this year', Users, 'neutral'],
+  ['year_people', 'Visitors this calendar year', Users, 'neutral'],
   ['total_people', 'Visitors till date', Users, 'neutral'],
   ['onsite', 'Departure not recorded', Clock3, 'amber'],
   ['today', 'Today’s visitors', Users, 'neutral'],
@@ -22,7 +22,7 @@ export default function DashboardMetrics({ stats, busy, onSelect }) {
         disabled={busy || stats[key] == null}
         aria-label={`${label}: ${stats[key] ?? 'unavailable'}. View matching visits`}
       >
-        <span className="metric-copy"><span>{label}</span><strong>{stats[key] ?? '—'}</strong></span>
+        <span className="metric-copy"><span>{key==='year_people'?label+' ('+(stats.date_ist||new Date().toISOString()).slice(0,4)+')':label}</span><strong>{stats[key] ?? '—'}</strong></span>
         <span className="metric-actions" aria-hidden="true">
           <span className={'metric-icon ' + tone}><Icon size={22}/></span>
           <ArrowRight className="metric-arrow" size={16}/>

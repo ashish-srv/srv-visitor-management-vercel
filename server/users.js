@@ -1,8 +1,9 @@
 import {randomUUID} from 'node:crypto';
-import {email,text,isUuid,fail} from './domain.js';
+import {notificationEvents} from '../src/visit-flow.js';
+import {email,text,isUuid,fail,offices as locations} from './domain.js';
 import {permissionsFor,roleLabels} from '../src/permissions.js';
-const columns='id,email,name,role,permissions,active,last_login_at,created_at,updated_at,(google_sub IS NOT NULL) AS google_linked';
-const access=row=>row?{id:row.id,email:row.email,name:row.name||row.email,role:row.role,permissions:permissionsFor(row.role,row.permissions),provider:'google'}:null;
+const columns='id,email,name,role,permissions,active,offices,notifications,last_login_at,created_at,updated_at,(google_sub IS NOT NULL) AS google_linked';
+const access=row=>row?{id:row.id,email:row.email,name:row.name||row.email,role:row.role,permissions:permissionsFor(row.role,row.permissions),provider:'google',offices:row.offices||[],notifications:row.notifications}:null;
 const migrationError=e=>{if(e.code==='42P01')fail(503,'Run db/004-google-users.sql in the reception Neon database to enable application users and Google sign-in.');throw e;};
 export function makeUserStore(db){
  return {
@@ -16,6 +17,10 @@ export function makeUserStore(db){
    if(!isUuid(id)||!Object.hasOwn(roleLabels,role))fail(400,'Enter a valid name/email and role.');
    if(sourceId!==undefined&&(!isUuid(sourceId)||input.id))fail(400,'Select an existing host or fixed recipient to add as a new application user.');
    const permissions=permissionsFor(role,input.permissions),active=input.active!==false;
+   const offices=Array.isArray(input.offices)?[...new Set(input.offices)]:[];
+   if(offices.some(v=>!locations.includes(v))||role==='staff'&&!offices.length)fail(400,'Assign at least one valid office to a desk user.');
+   const notifications=input.notifications||{mode:'off',events:[]};
+   if(!['off','all','custom'].includes(notifications.mode)||!Array.isArray(notifications.events)||notifications.events.some(v=>!Object.hasOwn(notificationEvents,v)))fail(400,'Choose valid email notification preferences.');
    try{return await db.transaction(async client=>{
     await client.query('SELECT id FROM settings WHERE id=true FOR UPDATE');
     const source=sourceId?(await client.query('SELECT id,name,email FROM people WHERE id=$1 AND (is_poc OR is_fixed) FOR SHARE',[sourceId])).rows[0]:null;
@@ -28,8 +33,8 @@ export function makeUserStore(db){
      const other=(await client.query("SELECT id FROM app_users WHERE active=true AND role='super_admin' AND id<>$1 LIMIT 1",[id])).rows[0];
      if(!other)fail(409,'Keep at least one active Google Super Admin. Add another before changing this account.');
     }
-    const row=(await client.query(`INSERT INTO app_users(id,email,name,role,permissions,active) VALUES($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT(id) DO UPDATE SET name=excluded.name,role=excluded.role,permissions=excluded.permissions,active=excluded.active,updated_at=now() RETURNING ${columns}`,[id,address,name,role,JSON.stringify(permissions),active])).rows[0];
-    await client.query("INSERT INTO audit(id,actor,action,channel,detail) VALUES($1,$2,'application_user_saved','app',$3::jsonb)",[randomUUID(),actor.email||actor.name,JSON.stringify({userId:id,email:address,role,active,permissions,previousRole:previous?.role,...(source?{sourcePersonId:source.id}:{})})]);
+    const row=(await client.query(`INSERT INTO app_users(id,email,name,role,permissions,active,offices,notifications) VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$8::jsonb) ON CONFLICT(id) DO UPDATE SET name=excluded.name,role=excluded.role,permissions=excluded.permissions,active=excluded.active,offices=excluded.offices,notifications=excluded.notifications,updated_at=now() RETURNING ${columns}`,[id,address,name,role,JSON.stringify(permissions),active,offices,JSON.stringify(notifications)])).rows[0];
+    await client.query("INSERT INTO audit(id,actor,action,channel,detail) VALUES($1,$2,'application_user_saved','app',$3::jsonb)",[randomUUID(),actor.email||actor.name,JSON.stringify({userId:id,email:address,role,active,permissions,offices,notifications,previousRole:previous?.role,...(source?{sourcePersonId:source.id}:{})})]);
     return {...row,permissions:permissionsFor(row.role,row.permissions)};
    });}catch(e){if(e.code==='23505')fail(409,'That email already has an application user account. Edit the existing account.');migrationError(e);}
   },

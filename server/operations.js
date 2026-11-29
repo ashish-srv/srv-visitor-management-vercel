@@ -1,3 +1,4 @@
+import {dayIST} from '../src/visit-flow.js';
 import {randomUUID} from 'node:crypto';
 import {fail,isUuid,text} from './domain.js';
 import {sign,verify} from './security.js';
@@ -15,18 +16,18 @@ export async function registerMembers(client,visit,input,context,env){
   if(!result.rows.length)fail(403,'Phone verification expired or was already used. Verify again.');
   verified=true;verifiedAt=result.rows[0].verified_at;
  }
- if(context.staff&&context.otpActive&&!verified&&input.unverifiedReason.length<5)fail(400,'Reception must record why the visitor is unverified.');
+ if(context.staff&&context.otpActive&&!verified&&!context.trustedProfile&&input.unverifiedReason.length<5)fail(400,'Reception must record why the visitor is unverified.');
  if(context.enforceConsent&&(!input.company||!input.designation))fail(400,'Complete company name and visitor designation.');
  if(context.enforceConsent&&!input.privacyConsent)fail(400,'Please acknowledge how your visitor details and photos will be used.');
  const members=[{id:input.requestKey,name:input.name},...input.members];
  if(input.photoIds.length>20||input.photoIds.some(id=>!isUuid(id)))fail(400,'Invalid photo references.');
  const uploads=(await client.query("SELECT * FROM visitor_uploads WHERE request_key=$1 AND id=ANY($2::uuid[]) AND visit_id IS NULL AND created_at>now()-interval '1 day' FOR UPDATE",[input.requestKey,input.photoIds])).rows;
  if(uploads.length!==new Set(input.photoIds).size)fail(403,'A photo is unavailable. Please capture it again.');
- if(context.selfiesRequired&&members.some(m=>!uploads.some(u=>u.member_id===m.id&&u.visitor_name===m.name)))fail(400,'Capture a selfie for every visitor, including the lead.');
+ if(context.selfiesRequired&&members.some((m,i)=>!(i===0&&context.savedLeadPhoto?.fileId)&&!uploads.some(u=>u.member_id===m.id&&u.visitor_name===m.name)))fail(400,'Capture a selfie for every visitor, including the lead.');
  if(uploads.some(u=>!members.some(m=>m.id===u.member_id&&m.name===u.visitor_name)))fail(400,'A visitor name changed. Capture that visitor photo again.');
  for(let i=0;i<members.length;i++){
   const m=members[i],photo=uploads.find(u=>u.member_id===m.id);
-  await client.query(`INSERT INTO visit_members(id,visit_id,name,is_lead,drive_file_id,photo_name) VALUES($1,$2,$3,$4,$5,$6)`,[m.id,visit.id,m.name,i===0,photo?.file_id||'',photo?.file_name||'']);
+  await client.query(`INSERT INTO visit_members(id,visit_id,name,is_lead,drive_file_id,photo_name,checked_in_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,[m.id,visit.id,m.name,i===0,photo?.file_id||(i===0?context.savedLeadPhoto?.fileId:'')||'',photo?.file_name||(i===0?context.savedLeadPhoto?.name:'')||'',visit.flow_version===2?null:visit.created_at]);
  }
  if(uploads.length)await client.query('UPDATE visitor_uploads SET visit_id=$1 WHERE id=ANY($2::uuid[])',[visit.id,uploads.map(u=>u.id)]);
  await client.query(`UPDATE visits SET verification_status=$1,registered_by=$2,phone_verified_at=$4 WHERE id=$3`,[verified?'verified':'unverified',context.actor||'Guest',visit.id,verifiedAt]);
@@ -36,14 +37,14 @@ export async function registerMembers(client,visit,input,context,env){
 export function makeOperationsStore(db,env,audit,queue){
  const q=(sql,p)=>db.query(sql,p),first=r=>r.rows[0];
  async function checkoutView(claim,client=db){
-  const visit=first(await client.query('SELECT id,reference,visitor_name,office_location,group_size,created_at,status FROM visits WHERE id=$1',[claim.visitId]));
+  const visit=first(await client.query('SELECT id,reference,visitor_name,office_location,group_size,created_at,status,flow_version,visitor_category,entry_state,entered_at FROM visits WHERE id=$1',[claim.visitId]));
   if(!visit)fail(410,'Visit not found.');
   let host;
   if(claim.approverId){
    host=first(await client.query("SELECT name,roles FROM approvals WHERE id=$1 AND visit_id=$2",[claim.approverId,visit.id]));
    if(!host?.roles.includes('poc'))fail(403,'Only a selected host can use this checkout link.');
   }
-  const members=(await client.query('SELECT id,name,is_lead,checked_out_at,checkout_recorded_at,checked_out_by,checkout_channel FROM visit_members WHERE visit_id=$1 ORDER BY is_lead DESC,name,id',[visit.id])).rows;
+  const members=(await client.query('SELECT id,name,is_lead,checked_in_at,checked_out_at,checkout_recorded_at,checked_out_by,checkout_channel FROM visit_members WHERE visit_id=$1 ORDER BY is_lead DESC,name,id',[visit.id])).rows;
   return {visit,members,host:host?.name||'',complete:members.every(m=>m.checked_out_at),message:members.every(m=>m.checked_out_at)?'This visit has already been checked out.':''};
  }
  return {
@@ -57,6 +58,8 @@ export function makeOperationsStore(db,env,audit,queue){
     if(!Array.isArray(body.memberIds)||!body.memberIds.length||body.memberIds.some(id=>!isUuid(id)))fail(400,'Select at least one visitor to check out.');
     if(body.memberIds.some(id=>!state.members.some(m=>m.id===id)))fail(400,'Choose members from this visit only.');
     const recorded=new Date(),departure=body.departureAt?new Date(body.departureAt):recorded;
+    if(!Number.isFinite(departure.getTime()))fail(400,'Departure date and time is invalid.');
+    if(dayIST(state.visit.created_at)!==dayIST(recorded)||body.departureAt&&dayIST(departure)!==dayIST(recorded))fail(400,'Departure can only be recorded for today. This older visit remains Not checked out.');
     if(!Number.isFinite(departure.getTime())||departure>recorded||departure<new Date(state.visit.created_at))fail(400,'Departure must be between check-in and the current time.');
     const changed=(await client.query(`UPDATE visit_members SET checked_out_at=$1,checkout_recorded_at=now(),checked_out_by=$2,checkout_channel=$3 WHERE visit_id=$4 AND id=ANY($5::uuid[]) AND checked_out_at IS NULL RETURNING id,name`,[departure.toISOString(),actor,channel,claim.visitId,body.memberIds])).rows;
     if(changed.length){

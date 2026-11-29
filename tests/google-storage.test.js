@@ -13,6 +13,8 @@ function sheetService(){const sheet=[['Member ID']],requests=[];let failNext=fal
  return{sheet,requests,set fail(value){failNext=value;},set afterWrite(fn){afterWrite=fn;},fetch:async(url,options={})=>{
   requests.push({url,options});assert.equal(options.headers.authorization,'Bearer fictional-access-token');
   if(options.method==='POST'&&url.endsWith('values:batchUpdate')){const b=JSON.parse(options.body);assert.equal(b.valueInputOption,'RAW');for(const d of b.data){const index=Number(d.range.match(/!A(\d+)/)[1])-1;sheet[index]=d.values[0];}if(afterWrite){const fn=afterWrite;afterWrite=null;await fn();}if(failNext){failNext=false;return new Response('{}',{status:503});}return new Response('{}');}
+  if(url.endsWith('?fields=sheets.properties'))return Response.json({sheets:[{properties:{title:'Visitors',sheetId:0,gridProperties:{columnCount:28,rowCount:1000}}}]});
+  if(url.endsWith(':batchUpdate'))return Response.json({});
   if(url.includes('/values/'))return new Response(JSON.stringify({values:sheet.map(row=>[row[0]])}));
   throw new Error('Unexpected mock request '+url);
  }};
@@ -66,7 +68,7 @@ test('connecting My Drive verifies OAuth state and configures the new history ta
   const callback=state=>new Request(env.APP_URL+'/api/storage/google/callback?code=fake-code&state='+state,{headers:{cookie:start.cookie.split(';')[0]}});
   await assert.rejects(storage.callback(callback('wrong')));assert.equal(created,0);
   await storage.callback(callback(authorization.state));assert.equal(authorization.access_type,'offline');assert.deepEqual(authorization.scope,['https://www.googleapis.com/auth/drive.file','openid','email']);
-  assert.equal(grid.sheetId,0);assert.equal(grid.title,'Visitors');assert.equal(grid.gridProperties.columnCount,28);
+  assert.equal(grid.sheetId,0);assert.equal(grid.title,'Visitors');assert.equal(grid.gridProperties.columnCount,36);
   assert.equal((await storage.status()).sheetId,'private-sheet');
  }finally{await f.close();}
 });

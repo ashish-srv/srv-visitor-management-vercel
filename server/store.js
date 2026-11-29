@@ -1,3 +1,4 @@
+import {makeVisitFlowStore} from './visit-flow-store.js';
 import { randomUUID } from 'node:crypto';
 import { defaults, fail, requestHash, approverGroups, decisionState, actionAccess, filters, hostLabel, hostAtOffice } from './domain.js';
 import {prepareHostRows,validatePreparedRows,importBaseline,importDigest} from './host-import.js';
@@ -10,16 +11,26 @@ import {makeUserStore} from './users.js';
 
 const json = value => JSON.stringify(value);
 const first = result => result.rows[0];
-const visitColumns = 'id,reference,created_at,visitor_name,email,phone,purpose,requested_names,whatsapp_consent,status,finalized_at,finalized_by,is_final,decision_source,host_responded,decision_version,office_location,company,designation,registration_type,group_size,verification_status,privacy_consent,registered_by,phone_verified_at';
+const visitColumns = 'id,reference,created_at,visitor_name,email,phone,purpose,requested_names,whatsapp_consent,status,finalized_at,finalized_by,is_final,decision_source,host_responded,decision_version,office_location,company,designation,registration_type,group_size,verification_status,privacy_consent,registered_by,phone_verified_at,flow_version,profile_id,visitor_category,scheduled_at,original_scheduled_at,schedule_version,entry_state,entry_verified_at,entry_verified_by,entered_at,entry_decided_at,entry_decided_by';
 function whereFilters(f, offset = 0) {
   const params = [], clauses = [];
   const add = (sql, value) => { params.push(value); clauses.push(sql.replace('?', '$' + (params.length + offset))); };
   if(f.offices?.length)add('office_location=ANY(?::text[])',f.offices);
-  if(f.attendance?.length===1)add("EXISTS(SELECT 1 FROM visit_members m WHERE m.visit_id=visits.id AND m.checked_out_at IS NULL)=?",f.attendance[0]==='onsite');
-  if (f.from) add("created_at >= (?::date::timestamp AT TIME ZONE 'Asia/Kolkata')", f.from);
-  if (f.to) add("created_at < ((?::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata')", f.to);
+  if(f.attendance?.length){
+   const rules={
+    onsite:"EXISTS(SELECT 1 FROM visit_members m WHERE m.visit_id=visits.id AND m.checked_in_at IS NOT NULL AND m.checked_out_at IS NULL)",
+    out:"EXISTS(SELECT 1 FROM visit_members m WHERE m.visit_id=visits.id AND m.checked_in_at IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM visit_members m WHERE m.visit_id=visits.id AND m.checked_out_at IS NULL)",
+    entered:"(flow_version=1 OR entered_at IS NOT NULL)",
+    expected:"entry_state='expected'",
+    waiting_host:"entry_state='waiting_host'",
+    missing:"entry_state='checked_in' AND (entered_at AT TIME ZONE 'Asia/Kolkata')::date<(now() AT TIME ZONE 'Asia/Kolkata')::date"
+   };
+   clauses.push('('+f.attendance.map(value=>'('+rules[value]+')').join(' OR ')+')');
+  }
+  if (f.from) add("coalesce(entered_at,scheduled_at,created_at) >= (?::date::timestamp AT TIME ZONE 'Asia/Kolkata')", f.from);
+  if (f.to) add("coalesce(entered_at,scheduled_at,created_at) < ((?::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata')", f.to);
   if (f.statuses.includes('awaiting_final')) {
-    add('(NOT is_final OR status=ANY(?::text[]))', f.statuses.filter(status=>status!=='awaiting_final'));
+    add("(NOT is_final OR entry_state='waiting_host' OR status=ANY(?::text[]))", f.statuses.filter(status=>status!=='awaiting_final'));
   } else if (f.statuses.length) {
     add('status=ANY(?::text[])', f.statuses);
   }
@@ -41,7 +52,9 @@ export function makeStore(db, env) {
     const issue=setupStatus(env).registrationIssues[0];if(issue)fail(503,issue.message);
     if (!people.some(p => p.active && p.is_fixed && ((s.emailEnabled && p.email) || (s.whatsappEnabled && p.phone)))) fail(400, 'Add at least one active fixed recipient reachable through an enabled channel.');
   }
+  const flow=makeVisitFlowStore(db,env,{audit,settings,arrivalsReady});
   return {
+    ...flow,
     settings,
     googleStorage:createGoogleStorage(db,env),
     ...makeOperationsStore(db,env,audit,queue),
@@ -118,6 +131,7 @@ export function makeStore(db, env) {
       return p;
     },
     async createVisit(input,context={}) {
+      if((await settings()).visitFlowEnabled)return flow.createBooking(input,context);
       return db.transaction(async client => {
         // The transaction lock serializes duplicate submissions without creating duplicate jobs.
         await client.query('SELECT id FROM settings WHERE id=true FOR UPDATE');
@@ -145,6 +159,7 @@ export function makeStore(db, env) {
       });
     },
     async actionView(claim) {
+      if((await flow.getVisit(claim.visitId)).flow_version===2)return flow.viewFlowApproval(claim);
       const visit = first(await query(`SELECT ${visitColumns} FROM visits WHERE id=$1`, [claim.visitId]));
       const approval = first(await query('SELECT * FROM approvals WHERE id=$1 AND visit_id=$2', [claim.approverId, claim.visitId]));
       if (!visit || !approval) fail(410, 'This request no longer exists.');
@@ -152,6 +167,7 @@ export function makeStore(db, env) {
       return { visit, approval: { name: approval.name, roles:approval.roles, decision: approval.decision, reason: approval.reason, decided_at: approval.decided_at }, reasons, checkoutUrl:approval.roles.includes('poc')?checkoutLink(approval,visit,env):'', ...actionAccess(visit,approval) };
     },
     async decide(claim, decision, reason, channel, senderPhone) {
+      if((await flow.getVisit(claim.visitId)).flow_version===2)return flow.decideFlow(claim,decision,reason,channel,senderPhone);
       if (!['approve','reject'].includes(decision)) fail(400,'Choose approve or reject.');
       return db.transaction(async client => {
         const visit = first(await client.query('SELECT * FROM visits WHERE id=$1 FOR UPDATE',[claim.visitId]));
@@ -199,7 +215,7 @@ export function makeStore(db, env) {
         CROSS JOIN LATERAL (
           SELECT count(*)::int AS onsite_count,
             coalesce(array_agg(name ORDER BY is_lead DESC,name,id),'{}'::text[]) AS onsite_names
-          FROM visit_members WHERE visit_id=v.id AND checked_out_at IS NULL
+          FROM visit_members WHERE visit_id=v.id AND checked_in_at IS NOT NULL AND checked_out_at IS NULL
         ) departures
         ORDER BY v.created_at DESC,v.id DESC`,clause.params)).rows;
       return { rows, total };
@@ -209,8 +225,8 @@ export function makeStore(db, env) {
       if (!visit) fail(404,'Visit not found.');
       return {
         visit,
-        members:(await query('SELECT id,name,is_lead,drive_file_id<>\'\' AS has_photo,checked_out_at,checkout_recorded_at,checked_out_by,checkout_channel FROM visit_members WHERE visit_id=$1 ORDER BY is_lead DESC,name',[id])).rows,
-        approvals: (await query('SELECT id,name,emails,phones,roles,decision,reason,decided_at,channel,token_expires_at FROM approvals WHERE visit_id=$1 ORDER BY name',[id])).rows,
+        members:(await query('SELECT id,name,is_lead,drive_file_id<>\'\' AS has_photo,checked_in_at,checked_out_at,checkout_recorded_at,checked_out_by,checkout_channel FROM visit_members WHERE visit_id=$1 ORDER BY is_lead DESC,name',[id])).rows,
+        approvals: (await query('SELECT id,name,emails,phones,roles,stage,decision,reason,decided_at,channel,token_expires_at FROM approvals WHERE visit_id=$1 ORDER BY name',[id])).rows,
         audit: (await query('SELECT at,actor,action,channel,detail FROM audit WHERE visit_id=$1 ORDER BY at',[id])).rows,
         jobs: (await query('SELECT id,channel,kind,recipient,status,attempts,provider_id,error,updated_at FROM jobs WHERE visit_id=$1 ORDER BY updated_at',[id])).rows
       };
@@ -224,12 +240,12 @@ export function makeStore(db, env) {
     async stats(raw={}) {
       const f=filters(raw),clause=whereFilters({...f,from:'',to:'',statuses:[],hosts:[],search:'',poc:'',attendance:[]});
       return first(await query(`SELECT to_char(now() AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD') AS date_ist,
-       count(*)::int AS total, count(*) FILTER(WHERE NOT is_final)::int AS pending,
+       count(*)::int AS total, count(*) FILTER(WHERE NOT is_final OR entry_state='waiting_host')::int AS pending,
        count(*) FILTER(WHERE status='approved')::int AS approved,count(*) FILTER(WHERE status='rejected')::int AS rejected,
-       coalesce(sum(group_size),0)::int AS total_people,
-       coalesce(sum(group_size) FILTER(WHERE date_trunc('year',created_at AT TIME ZONE 'Asia/Kolkata')=date_trunc('year',now() AT TIME ZONE 'Asia/Kolkata')),0)::int AS year_people,
-       coalesce(sum(group_size) FILTER(WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date=(now() AT TIME ZONE 'Asia/Kolkata')::date),0)::int AS today,
-       (SELECT count(*)::int FROM visit_members m JOIN visits v ON v.id=m.visit_id WHERE m.checked_out_at IS NULL AND ($1::text[]='{}'::text[] OR v.office_location=ANY($1::text[]))) AS onsite
+       coalesce(sum(group_size) FILTER(WHERE flow_version=1 OR entered_at IS NOT NULL),0)::int AS total_people,
+       coalesce(sum(group_size) FILTER(WHERE (flow_version=1 OR entered_at IS NOT NULL) AND date_trunc('year',coalesce(entered_at,created_at) AT TIME ZONE 'Asia/Kolkata')=date_trunc('year',now() AT TIME ZONE 'Asia/Kolkata')),0)::int AS year_people,
+       coalesce(sum(group_size) FILTER(WHERE (flow_version=1 OR entered_at IS NOT NULL) AND (coalesce(entered_at,created_at) AT TIME ZONE 'Asia/Kolkata')::date=(now() AT TIME ZONE 'Asia/Kolkata')::date),0)::int AS today,
+       (SELECT count(*)::int FROM visit_members m JOIN visits v ON v.id=m.visit_id WHERE m.checked_in_at IS NOT NULL AND m.checked_out_at IS NULL AND ($1::text[]='{}'::text[] OR v.office_location=ANY($1::text[]))) AS onsite
        FROM visits WHERE ${clause.sql.replaceAll('$1','$2')}`,[f.offices,...clause.params]));
     },
     async claimJobs() {
@@ -245,10 +261,16 @@ export function makeStore(db, env) {
     },
     async preflightJob(id,claimToken){
       return db.transaction(async client=>{
-        const row=first(await client.query('SELECT j.*,v.status AS visit_status,v.is_final,v.decision_source FROM jobs j JOIN visits v ON v.id=j.visit_id WHERE j.id=$1 AND j.claim_token=$2 FOR UPDATE OF v,j',[id,claimToken]));
+        const row=first(await client.query('SELECT j.*,v.status AS visit_status,v.is_final,v.decision_source,v.entry_state FROM jobs j JOIN visits v ON v.id=j.visit_id WHERE j.id=$1 AND j.claim_token=$2 FOR UPDATE OF v,j',[id,claimToken]));
         if(!row||row.status!=='processing')return{send:false};
+        const stage=row.payload._stage;
+        let flowStale=stage==='booking'&&row.is_final||stage==='arrival'&&row.entry_state!=='waiting_host';
+        if(stage==='entry_pass'||stage==='exit_pass'){
+          const p=first(await client.query('SELECT id,expires_at,used_at,verified_at FROM visit_passes WHERE visit_id=$1 AND purpose=$2',[row.visit_id,stage==='entry_pass'?'entry':'exit']));
+          flowStale=!p||row.payload._passId&&row.payload._passId!==p.id||!!p.used_at||new Date(p.expires_at)<=new Date()||stage==='entry_pass'&&!!p.verified_at;
+        }
         const snapshot=row.payload._decision;
-        const stale=row.payload._policy!=='host_only'||(row.kind==='arrival'&&row.payload._approvalRequest&&row.is_final)||(row.kind==='outcome'&&(!snapshot||!row.is_final||snapshot.status!==row.visit_status||snapshot.isFinal!==row.is_final||snapshot.source!==row.decision_source));
+        const stale=flowStale||row.payload._policy!=='host_only'||(row.kind==='arrival'&&row.payload._approvalRequest&&row.is_final)||(row.kind==='outcome'&&(!snapshot||!row.is_final||snapshot.status!==row.visit_status||snapshot.isFinal!==row.is_final||snapshot.source!==row.decision_source));
         if(stale){await client.query("UPDATE jobs SET status='cancelled',updated_at=now() WHERE id=$1",[id]);return{send:false};}
         return{send:true};
       });

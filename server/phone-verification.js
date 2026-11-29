@@ -47,7 +47,8 @@ export function makePhoneStore(db,env){
     return{id:row.id};
    });
    if(result.error)fail(400,result.error);
-   const profile=first(await db.query("SELECT visitor_name AS name,email,company,designation FROM visits WHERE phone=$1 AND verification_status='verified' ORDER BY created_at DESC LIMIT 1",[number]))||null;
+   const saved=first(await db.query('SELECT id AS "profileId",name,email,company,designation,drive_file_id<>\'\' AS "hasPhoto" FROM visitor_profiles WHERE phone=$1 AND phone_verified=true',[number]));
+   const profile=saved||first(await db.query("SELECT visitor_name AS name,email,company,designation FROM visits WHERE phone=$1 AND verification_status='verified' ORDER BY created_at DESC LIMIT 1",[number]))||null;
    return {proof:sign({purpose:'phone_verified',id:result.id,phone:number,requestKey:body.requestKey,exp:Date.now()+1800000},env.SESSION_SECRET),profile};
   },
   async cancelPhoneVerification(body){

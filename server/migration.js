@@ -1,3 +1,4 @@
+import {visitFlowSql} from './visit-flow-schema.js';
 // Kept in sync with db/005-visitor-operations.sql. No visitor history is deleted.
 export const upgradeSql = `
 ALTER TABLE people ADD COLUMN IF NOT EXISTS offices text[] NOT NULL DEFAULT '{}';
@@ -60,7 +61,8 @@ CREATE INDEX IF NOT EXISTS visitor_uploads_filing_idx
 
 const migrations = [
  ['005-visitor-operations', upgradeSql],
- ['006-guest-photo-folders', guestPhotoUpgradeSql]
+ ['006-guest-photo-folders', guestPhotoUpgradeSql],
+ ['007-visit-lifecycle', visitFlowSql]
 ];
 
 export async function ensureUpgrade(db) {

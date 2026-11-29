@@ -1,3 +1,4 @@
+import UserAccessOptions from './UserAccessOptions.jsx';
 import React,{useEffect,useState} from 'react';
 import {Plus,ShieldCheck,UserPlus} from 'lucide-react';
 import {canConfigurePermission,defaultPermissions,permissionLabels,permissionsFor,roleLabels} from './permissions.js';
@@ -20,7 +21,7 @@ export default function UserManagement({api}){
  async function save(e){e.preventDefault();setBusy(true);setError('');try{await api('/admin/users',editing,'PUT');setEditing(null);await load();setMessage('User access saved. Role and permission changes take effect on their next request.');}catch(e){setError(e.message);}finally{setBusy(false);}}
  async function toggle(user){setBusy(true);setError('');try{await api('/admin/users',{...user,active:!user.active},'PUT');await load();}catch(e){setError(e.message);}finally{setBusy(false);}}
  const selectedPermissions=editing?permissionsFor(editing.role,editing.permissions):{};
- return <div><div className="section-title"><div><h2>Application Users & permissions</h2><p>Google sign-in requires an active account here. Super Admin controls the permissions for each Admin and Application User.</p></div><div className="inline-actions"><button className="button" disabled={busy||loading} onClick={()=>add(true)}><UserPlus size={16}/> Add existing host / fixed recipient</button><button className="button primary" disabled={busy||loading} onClick={()=>add(false)}><Plus size={16}/> Add user</button></div></div>
+ return <div><div className="section-title"><div><h2>Application Users & permissions</h2><p>Google sign-in requires an active account here. Super Admin controls each account’s role, permitted actions and assigned desk offices.</p></div><div className="inline-actions"><button className="button" disabled={busy||loading} onClick={()=>add(true)}><UserPlus size={16}/> Add existing host / fixed recipient</button><button className="button primary" disabled={busy||loading} onClick={()=>add(false)}><Plus size={16}/> Add user</button></div></div>
  {error&&<div className="notice error" role="alert">{error}</div>}{message&&<div className="notice" role="status">{message}</div>}
  <div className="scroll-table"><table className="app-users-table"><thead><tr><th>User</th><th>Role</th><th>Access</th><th>State</th><th>Actions</th></tr></thead><tbody>{users.map(u=><tr key={u.id}><td><strong>{u.name||u.email}</strong><small>{u.email}</small><small>{u.google_linked?'Google account linked':'Ready for first Google sign-in'}</small></td><td>{roleLabels[u.role]}</td><td>{u.role==='super_admin'?'Full access':accessLabels(u.permissions)}</td><td>{u.active?'Active':'Inactive'}</td><td><div className="inline-actions"><button className="button small" disabled={busy} onClick={()=>{setError('');setEditing({...u,permissions:{...u.permissions}});}}>Edit access</button><button className="button small quiet" disabled={busy} onClick={()=>toggle(u)}>{u.active?'Deactivate':'Activate'}</button></div></td></tr>)}</tbody></table>{!users.length&&<p className="empty-small">Add your own Google Workspace email as Super Admin first. Keep password recovery enabled until Google sign-in has been tested.</p>}</div>
  {editing&&<section className="user-access-editor"><h3><ShieldCheck size={18}/> {editing.id?'Edit access':editing.fromPerson?'Add existing person to Application Users':'Add Google user'}</h3><form onSubmit={save}>
@@ -29,7 +30,7 @@ export default function UserManagement({api}){
  <label className="field"><span>Name</span><input value={editing.name} maxLength={100} readOnly={!!editing.fromPerson} onChange={e=>set('name',e.target.value)}/></label>
  <label className="field"><span>Google Workspace email *</span><input type="email" required readOnly={!!editing.id||!!editing.fromPerson} value={editing.email} onChange={e=>set('email',e.target.value)}/><small>{editing.fromPerson?'Uses the selected person’s saved email for Google sign-in.':'Use the email returned by Google sign-in.'}</small></label>
  <label className="field"><span>Role</span><select value={editing.role} onChange={e=>setEditing(p=>({...p,role:e.target.value,permissions:defaultPermissions(e.target.value)}))}>{Object.entries(roleLabels).map(([value,label])=><option value={value} key={value}>{label}</option>)}</select></label>
- </div><h4>{editing.role==='super_admin'?'Super Admin has full access':'Choose permitted actions'}</h4><div className="permission-grid">{Object.entries(permissionLabels).map(([key,label])=>{
+ </div><UserAccessOptions user={editing} onChange={setEditing}/><h4>{editing.role==='super_admin'?'Super Admin has full access':'Choose permitted actions'}</h4><div className="permission-grid">{Object.entries(permissionLabels).map(([key,label])=>{
   const partial = key==='manage_attendance' && selectedPermissions[key]===null;
   return <label className="check-label" key={key}>
     <input
@@ -44,7 +45,7 @@ export default function UserManagement({api}){
     />{label}
   </label>;
  })}</div>
- <p className="small-text muted">Application Users start with view access. Choose the actions allowed for this person. Check-in and checkout, photo viewing, exports and notification retries require visitor history access. Only Super Admin can manage users and permissions.</p>
+ <p className="small-text muted">Application Users start with view access. Choose the actions allowed for this person. Desk users can check visitors in and out within their assigned offices without all-visitor history access. Other history actions follow their individual permissions. Only Super Admin can manage users and permissions.</p>
  {selectedPermissions.manage_attendance===null&&<p className="small-text muted">
   This account currently has {selectedPermissions.register_visitors?'check-in only':'checkout only'} access. Clear the box and select it again to grant both actions.
  </p>}

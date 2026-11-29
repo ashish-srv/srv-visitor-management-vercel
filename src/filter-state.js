@@ -17,10 +17,10 @@ export function dashboardFilters(metric, offices, dateIST) {
  switch (metric) {
   case 'year_people': {
    const year = dateIST.slice(0, 4);
-   return { ...filters, from: year + '-01-01', to: year + '-12-31' };
+   return { ...filters, from: year + '-01-01', to: year + '-12-31',attendance:['entered'] };
   }
   case 'today':
-   return { ...filters, from: dateIST, to: dateIST };
+   return { ...filters, from: dateIST, to: dateIST,attendance:['entered'] };
   case 'onsite':
    return { ...filters, attendance: ['onsite'] };
   case 'pending':
@@ -28,6 +28,7 @@ export function dashboardFilters(metric, offices, dateIST) {
   case 'approved':
   case 'rejected':
    return { ...filters, statuses: [metric] };
+  case 'total_people':return {...filters,attendance:['entered']};
   default:
    return filters;
  }

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import {flowInput} from './visit-flow-input.js';
 
 export const offices = ['Pune','Kolkata','Delhi'];
 export const hostAtOffice=(person,office)=>!person.offices?.length||person.offices.includes(office);
@@ -12,6 +13,7 @@ export const defaults = {
   requestTemplate: 'reception_visitor_approval',
   arrivalTemplate: 'reception_visitor_arrival',
   approvedTemplate: 'reception_visit_approved', rejectedTemplate: 'reception_visit_rejected',
+  visitFlowEnabled:false, visitWhatsappReady:false, bookingRequestTemplate:'reception_booking_request', bookingAlertTemplate:'reception_booking_alert', entryPassTemplate:'reception_entry_pass', arrivalRequestTemplate:'reception_arrival_approval', vipAlertTemplate:'reception_vip_visit',
   welcomeTemplate: 'reception_visitor_welcome', approvalHours: 24, selfiesRequired:false
 };
 export class AppError extends Error { constructor(status, message) { super(message); this.status = status; } }
@@ -46,11 +48,11 @@ export function personInput(body) {
   return result;
 }
 export const isUuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
-export function visitInput(body) {
+export function visitInput(body,context={}) {
   const name = text(body.name, 100), visitorEmail = email(body.email), visitorPhone = phone(body.phone);
   const purpose = text(body.purpose, 1000), other = text(body.other || '', 150);
   const pocIds = Array.isArray(body.pocIds) ? [...new Set(body.pocIds)] : [];
-  if (!name || !visitorEmail || !visitorPhone || !purpose) fail(400, 'Complete your name, email, mobile number and visit purpose.');
+  if (!name || (!context.staff && (!visitorEmail || !visitorPhone)) || !purpose) fail(400, 'Complete your name, email, mobile number and visit purpose.');
   if (pocIds.length > 20 || pocIds.some(id => !isUuid(id))) fail(400, 'Invalid POC selection.');
   if (!pocIds.length && !other) fail(400, 'Select a person to meet or enter their name.');
   if (!isUuid(body.requestKey)) fail(400, 'Reload the form and try again.');
@@ -66,7 +68,7 @@ export function visitInput(body) {
   return { name, email: visitorEmail, phone: visitorPhone, purpose, other, pocIds, requestKey: body.requestKey, whatsappConsent: body.whatsappConsent === true,
     office,company:text(body.company||'',150),designation:text(body.designation||'',100),registrationType,members,
     privacyConsent:body.privacyConsent===true,verificationProof:text(body.verificationProof||'',3000),unverifiedReason:text(body.unverifiedReason||'',300),
-    photoIds:Array.isArray(body.photoIds)?body.photoIds:[] };
+    ...(Object.hasOwn(body,'visitorCategory')||Object.hasOwn(body,'profileId')||Object.hasOwn(body,'scheduledAt')?flowInput(body,context):{}),photoIds:Array.isArray(body.photoIds)?body.photoIds:[] };
 
 }
 export const requestHash = input => createHash('sha256').update(JSON.stringify({ ...input, pocIds: [...input.pocIds].sort() })).digest('hex');
@@ -101,6 +103,10 @@ export function decisionState(approvals) {
   return {status:hostStatus,isFinal:hostStatus!=='pending',source:hostResponded?'host':'none',hostResponded};
 }
 export function actionAccess(visit, approval) {
+  if(visit.flow_version===2&&approval.stage==='arrival'){
+   const open=visit.entry_state==='waiting_host'&&approval.roles.includes('poc')&&approval.decision==='pending';
+   return {canRespond:open,blockedReason:open?'':'This arrival response is already recorded or you are not a selected host.'};
+  }
   if (visit.is_final) return { canRespond:false, blockedReason:`This request was already ${visit.status} by ${visit.finalized_by}.` };
   if (!isHost(approval)) return {canRespond:false,blockedReason:'This is an informational notification. Only the person(s) selected for this visit can approve or reject.'};
   if (approval.decision !== 'pending') return { canRespond:false, blockedReason:`You already ${approval.decision === 'approve' ? 'approved' : 'rejected'} this request. Your response is recorded.` };
@@ -108,8 +114,10 @@ export function actionAccess(visit, approval) {
 }
 export function settingsInput(body) {
   const value = { ...defaults };
-  for (const key of ['officeName', 'senderName', 'welcomeText', 'wifiName', 'wifiPassword', 'requestTemplate', 'arrivalTemplate', 'approvedTemplate', 'rejectedTemplate', 'welcomeTemplate', 'templateLanguage', 'phoneNumberId', 'graphVersion']) value[key] = text(body[key] ?? value[key], key === 'welcomeText' ? 3000 : 200);
-  for (const key of ['enabled', 'emailEnabled', 'whatsappEnabled', 'welcomeEnabled', 'selfiesRequired']) value[key] = body[key] === true;
+  for (const key of ['officeName', 'senderName', 'welcomeText', 'wifiName', 'wifiPassword', 'requestTemplate', 'arrivalTemplate', 'approvedTemplate', 'rejectedTemplate', 'welcomeTemplate', 'templateLanguage', 'phoneNumberId', 'graphVersion','bookingRequestTemplate','bookingAlertTemplate','entryPassTemplate','arrivalRequestTemplate','vipAlertTemplate']) value[key] = text(body[key] ?? value[key], key === 'welcomeText' ? 3000 : 200);
+  for (const key of ['enabled', 'emailEnabled', 'whatsappEnabled', 'welcomeEnabled', 'selfiesRequired','visitFlowEnabled','visitWhatsappReady']) value[key] = body[key] === true;
+  if(value.visitFlowEnabled&&!value.emailEnabled)fail(400,'The verified-entry flow requires email notifications.');
+  if(value.visitWhatsappReady&&['bookingRequestTemplate','bookingAlertTemplate','entryPassTemplate','arrivalRequestTemplate','vipAlertTemplate'].some(k=>!/^[a-z0-9_]+$/.test(value[k])))fail(400,'Enter the approved visit-flow template names.');
   value.senderEmail = email(body.senderEmail); value.replyToEmail = email(body.replyToEmail);
   value.approvalHours = Number(body.approvalHours || 24);
   if (!Number.isInteger(value.approvalHours) || value.approvalHours < 1 || value.approvalHours > 72) fail(400, 'Approval links must expire within 1–72 hours.');
@@ -131,8 +139,8 @@ export function filters(input) {
     if(!Array.isArray(values)||values.length>max||values.some(v=>typeof v!=='string'||!v.trim()||v.length>250))fail(400,`Invalid ${label} filter.`);
     return [...new Set(values.map(v=>v.trim()))];
   };
-  const locations=list(input.offices,'office',3),attendance=list(input.attendance,'attendance',2);
-  if(locations.some(v=>!offices.includes(v))||attendance.some(v=>!['onsite','out'].includes(v)))fail(400,'Invalid office or attendance filter.');
+  const locations=list(input.offices,'office',3),attendance=list(input.attendance,'attendance',6);
+  if(locations.some(v=>!offices.includes(v))||attendance.some(v=>!['onsite','out','entered','expected','waiting_host','missing'].includes(v)))fail(400,'Invalid office or attendance filter.');
   const statuses=list(input.statuses??(input.status?[input.status]:[]),'status',4),hosts=list(input.hosts,'host',20);
   const result = { from: input.from || '', to: input.to || '', statuses,hosts,offices:locations,attendance,search: String(input.search || '').slice(0, 100), poc: String(input.poc || '').slice(0, 100) };
   for (const key of ['from','to']) if (result[key] && (!/^\d{4}-\d{2}-\d{2}$/.test(result[key]) || !Number.isFinite(Date.parse(result[key])) || new Date(result[key]).toISOString().slice(0,10)!==result[key])) fail(400, 'Use valid dates.');
