@@ -87,3 +87,15 @@ svg.country-flag{width:27px;height:19px;top:50%;transform:translateY(-50%)}
  .desk-workspace-panel { padding:16px; }
  .desk-search .field { min-width:0; }
 }
+
+.management-login { border-top:1px solid #e5e9ef; margin-top:22px; padding-top:20px; }
+.management-login h2 { font-size:16px; margin:0 0 8px; font-weight:normal; }
+.management-login>p { line-height:1.7; margin-bottom:18px; }
+.password-field>label { display:block; font-size:11px; font-weight:bold; color:#4b4e56; margin-bottom:8px; }
+.password-input-wrap { position:relative; }
+.password-input-wrap input { width:100%; min-height:46px; padding-right:50px; }
+.password-toggle { position:absolute; right:2px; top:50%; transform:translateY(-50%); display:grid; place-items:center; width:44px; height:44px; padding:0; border:0; border-radius:6px; background:transparent; color:#647084; cursor:pointer; }
+.password-toggle:hover { background:#f5f6f8; color:#981922; }
+.password-toggle:focus-visible { outline:2px solid #981922; outline-offset:1px; }
+.password-toggle:disabled { cursor:default; opacity:.6; }
+@media(max-width:600px){.management-login input{font-size:16px;}}

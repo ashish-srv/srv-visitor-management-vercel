@@ -1,3 +1,4 @@
+import Login from './Login.jsx';
 import DeskWorkspace from './DeskWorkspace.jsx';
 import VisitFlowSettings from './VisitFlowSettings.jsx';
 import {attendanceLabel} from './visit-flow.js';
@@ -66,18 +67,6 @@ function Respond() {
         <small className="form-footnote">Only selected hosts can approve or reject. Any selected host approval approves; all selected hosts must reject. Fixed recipients receive informational updates.</small>
       </form>}<Notice>{result?.message}</Notice>{data.checkoutUrl&&<p><a className="button" href={data.checkoutUrl}>Record visitor departure</a></p>}
     </>:!error&&<p>Loading request…</p>}</section></div>;
-}
-
-function Login({onLogin}) {
- const [password,setPassword]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false),[auth,setAuth]=useState(null);
- useEffect(()=>{api('/auth/status').then(setAuth).catch(e=>setError(e.message));const code=new URLSearchParams(location.search).get('auth_error');if(code){setError({not_allowed:'Your Google account is not allowed. Ask a Super Admin to add or activate your account and check the allowed Workspace domain.',setup_required:'Finish Google configuration and run db/004-google-users.sql before using Google sign-in.',cancelled:'Google sign-in was cancelled.',failed:'Google sign-in could not be verified. Please try again.'}[code]||'Google sign-in failed.');history.replaceState(null,'','/manage');}},[]);
- async function submit(e){e.preventDefault();setBusy(true);setError('');try{const data=await api('/login',{password});csrf=data.csrf;onLogin(data.user);}catch(e){setError(e.message);}finally{setBusy(false);}}
- return <div className="action-page"><Brand/><section className="login-card"><div className="login-icon"><ShieldCheck/></div><span className="eyebrow">STAFF ACCESS</span><h1>Visitor Management</h1><p>Sign in using your approved Google Workspace account.</p><Notice error>{error}</Notice>
- {auth?.googleEnabled&&<a className="button google-login wide" href="/api/auth/google/start">Continue with Google <ArrowRight size={17}/></a>}
- {auth?.passwordEnabled&&<details className="recovery-login" open={!auth.googleEnabled}><summary>Management password / recovery access</summary><form onSubmit={submit}><Field label="Management password" required type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} maxLength={200}/><button className="button primary wide" disabled={busy}>{busy?'Signing in…':'Sign in'}<ArrowRight size={17}/></button></form></details>}
- {auth&&!auth.googleEnabled&&auth.passwordEnabled&&<p className="small-text muted">Google sign-in will appear once its Vercel configuration is complete.</p>}
- {auth&&!auth.googleEnabled&&!auth.passwordEnabled&&<Notice error>Sign-in is not configured. Contact the application owner.</Notice>}
- {!auth&&!error&&<p>Loading sign-in options…</p>}<a className="back-link" href="/">Back to visitor registration</a></section></div>;
 }
 
 function VisitDetail({id,onClose,onUpdate,canRetry,canCheckout,canPhotos,checkoutOnly=false}) {
@@ -255,7 +244,7 @@ function Admin() {
   function clearStaff(){loadVersion.current++;csrf='';setSignedIn(false);setCurrentUser(null);setRows([]);setStats({});setTotal(0);setPeople([]);setSettings(null);setSelected(null);setQr('');setHostOptions([]);setBusy(false);filterDispatch({type:'reset'});}
   useEffect(()=>{const expired=()=>clearStaff();window.addEventListener('staff-session-expired',expired);return()=>window.removeEventListener('staff-session-expired',expired);},[]);
   if(signedIn===null)return <div className="loading">Checking staff session…</div>;
-  if(!signedIn)return <Login onLogin={user=>{setCurrentUser(user);setTab('dashboard');setSignedIn(true);}}/>;
+  if(!signedIn)return <Login api={api} Brand={Brand} onLogin={data=>{csrf=data.csrf;setCurrentUser(data.user);setTab('dashboard');setSignedIn(true);}}/>;
   const tabs=[['dashboard','Overview',LayoutDashboard,'view_visits'],['visitors','Visitors & requests',ClipboardList,'view_visits'],['reports','Reports',Download,'export_visits'],['desk','Desk workspace',ClipboardList,'desk_access'],['reception','Register visitor',Plus,'register_visitors'],['manage','Manage',Settings,null]].filter(t=>t[3]?can(t[3]):manageTabs.length>0);
   async function signOut(){try{await api('/logout',{});clearStaff();}catch(e){setError(e.message);}}
   function chooseTab(key){setTab(key);if(key==='dashboard')resetFilters();else if(['visitors','reports'].includes(key))load(applied,page);}

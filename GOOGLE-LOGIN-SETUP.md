@@ -61,3 +61,11 @@ If delegating history deletion to an Admin, set a **different** `MANAGE_PASSWORD
 Test a permitted Super Admin, an Admin with one permission removed, a read-only Application User, an unlisted account, and a deactivated user. Confirm the read-only account cannot call write APIs directly. Test the approved production hostname; the callback must match exactly. No live OAuth credentials or Google accounts were used by the automated tests.
 
 References: https://developers.google.com/identity/openid-connect/openid-connect and https://vercel.com/docs/environment-variables/managing-environment-variables
+
+## Management password not visible or unavailable
+
+The login page shows **Management password login** alongside Google. If password access is unavailable, that section explains the reason. The eye button shows/hides an entered password without submitting it.
+
+For Production, set `ADMIN_PASSWORD` to at least 12 characters and set `DISABLE_PASSWORD_LOGIN=false` (or remove the disabling variable), then redeploy. Environment changes apply to a new deployment. If `ADMIN_PASSWORD_HASH` is configured, it takes precedence: update that hash or remove it when choosing to use `ADMIN_PASSWORD` instead.
+
+The public `/api/auth/status` response returns a non-secret `passwordStatus` code: `available`, `disabled`, `too_short`, or `not_configured`. It returns neither the password nor its hash or exact length. Configuration diagnostics do not enable a disabled login or lower the password requirement.

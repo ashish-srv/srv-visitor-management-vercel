@@ -2,7 +2,12 @@ import {randomBytes} from 'node:crypto';
 import {OAuth2Client} from 'google-auth-library';
 import {fail} from './domain.js';
 import {sign,verify,same} from './security.js';
-export const passwordEnabled=env=>env.DISABLE_PASSWORD_LOGIN!=='true'&&!!(env.ADMIN_PASSWORD_HASH||env.ADMIN_PASSWORD?.length>=12);
+export function passwordLoginStatus(env){
+ if(env.DISABLE_PASSWORD_LOGIN==='true')return 'disabled';
+ if(env.ADMIN_PASSWORD_HASH||env.ADMIN_PASSWORD?.length>=12)return 'available';
+ return env.ADMIN_PASSWORD?'too_short':'not_configured';
+}
+export const passwordEnabled=env=>passwordLoginStatus(env)==='available';
 export function googleSettings(env){
  const domains=String(env.GOOGLE_ALLOWED_DOMAINS||'').split(',').map(s=>s.trim().toLowerCase().replace(/^@/,'')).filter(Boolean);
  const clientId=env.GOOGLE_CLIENT_ID?.trim(),clientSecret=env.GOOGLE_CLIENT_SECRET?.trim();

@@ -9,7 +9,7 @@ import { rejectionPrompt } from './messages.js';
 import {parseHostFile,hostWorkbook} from './host-import.js';
 import {uploadHeadshot,removeHeadshot} from './host-photos.js';
 import {setupStatus} from './setup.js';
-import {googleSettings,googleStart,googleCallback,expiredGoogleCookie,passwordEnabled} from './google-auth.js';
+import {googleSettings,googleStart,googleCallback,expiredGoogleCookie,passwordEnabled,passwordLoginStatus} from './google-auth.js';
 import {hasPermission,recoveryUser} from '../src/permissions.js';
 
 const json = (value, status = 200, headers = {}) => new Response(JSON.stringify(value), { status, headers: { 'content-type':'application/json; charset=utf-8', 'cache-control':'no-store', ...headers } });
@@ -111,7 +111,7 @@ export function createApi(store, env = process.env, dependencies = {}) {
       const url = new URL(request.url), path = url.pathname.replace(/\/$/,''), method = request.method;
       if (path === '/api/health') return json({ service:'SRV Visitor Centre', configured:!!(env.DATABASE_URL && env.SESSION_SECRET && env.APP_URL) });
       if (!env.APP_URL || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) fail(503,'Finish the Vercel environment configuration.');
-      if(path==='/api/auth/status'&&method==='GET')return json({googleEnabled:googleSettings(env).configured,passwordEnabled:passwordEnabled(env)});
+      if(path==='/api/auth/status'&&method==='GET')return json({googleEnabled:googleSettings(env).configured,passwordEnabled:passwordEnabled(env),passwordStatus:passwordLoginStatus(env)});
       if(path==='/api/auth/google/start'&&method==='GET'){
         await store.rateLimit('google:'+ipKey(request,env.SESSION_SECRET),20,600);
         const start=await googleStart(env,dependencies.googleClientFactory);return redirect(start.url,[start.cookie]);
