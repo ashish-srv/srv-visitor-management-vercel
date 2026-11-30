@@ -140,6 +140,7 @@ export function makeStore(db, env) {
         if (previous) { if (previous.request_hash !== hash) fail(409, 'This submission key was already used. Start another visit.'); return { reference: previous.reference, status: previous.status, isFinal:previous.is_final, repeated: true }; }
         const s = { ...defaults, ...first(await client.query('SELECT value FROM settings WHERE id=true')).value };
         if (!s.enabled) fail(503, 'Visitor registration is not open yet. Please contact your host.');
+        if(input.visitorCategory==='vip')fail(503,'Enable verified entry before registering VIP visits.');
         const people = (await client.query('SELECT * FROM people WHERE active=true')).rows;
         await arrivalsReady(s, people);
         const selected = input.pocIds.map(id => people.find(p => p.id === id && p.is_poc));
@@ -147,12 +148,12 @@ export function makeStore(db, env) {
         if (selected.some(p => !p)) fail(409, 'The POC list changed. Reload the form and select again.');
         const groups = approverGroups(selected, people.filter(p => p.is_fixed));
         const id = randomUUID(), reference = 'VIS-' + input.requestKey.replaceAll('-','').slice(0,12).toUpperCase();
-        const visit = first(await client.query(`INSERT INTO visits(id,reference,request_key,request_hash,visitor_name,email,phone,purpose,requested_names,whatsapp_consent,settings_snapshot,office_location,company,designation,registration_type,group_size,privacy_consent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14,$15,$16,$17) RETURNING *`, [id,reference,input.requestKey,hash,input.name,input.email,input.phone,input.purpose,[...selected.map(hostLabel), ...(input.other ? [input.other] : [])],input.whatsappConsent,json(s),input.office,input.company,input.designation,input.registrationType,1+input.members.length,input.privacyConsent]));
+        const visit = first(await client.query(`INSERT INTO visits(id,reference,request_key,request_hash,visitor_name,email,phone,purpose,requested_names,whatsapp_consent,settings_snapshot,office_location,company,designation,registration_type,group_size,privacy_consent,visitor_category) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14,$15,$16,$17,$18) RETURNING *`, [id,reference,input.requestKey,hash,input.name,input.email,input.phone,input.purpose,[...selected.map(hostLabel), ...(input.other ? [input.other] : [])],input.whatsappConsent,json(s),input.office,input.company,input.designation,input.registrationType,1+input.members.length,input.privacyConsent,input.visitorCategory==='service'?'service':'regular']));
         visit.verification_status=await registerMembers(client,visit,input,{...context,selfiesRequired:s.selfiesRequired},env)?'verified':'unverified';
         const expires = new Date(Date.now() + s.approvalHours * 3600000).toISOString();
         const approvals = [];
         for (const group of groups) approvals.push(first(await client.query('INSERT INTO approvals(id,visit_id,name,emails,phones,roles,token_expires_at) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *', [group.id,id,group.name,group.emails,group.phones,group.roles,expires])));
-        await audit(client,id,input.name,'visitor_checked_in','form',{ requestedNames: visit.requested_names, whatsappConsent: input.whatsappConsent,privacyConsent:input.privacyConsent,office:input.office,people:1+input.members.length,verification:visit.verification_status,unverifiedReason:input.unverifiedReason,registeredBy:context.actor||'Guest' });
+        await audit(client,id,input.name,'visitor_checked_in','form',{ requestedNames: visit.requested_names, whatsappConsent: input.whatsappConsent,privacyConsent:input.privacyConsent,office:input.office,people:1+input.members.length,category:visit.visitor_category,verification:visit.verification_status,unverifiedReason:input.unverifiedReason,registeredBy:context.actor||'Guest' });
         await queue(client,visit,approvals,s,'arrival');
         if (s.welcomeEnabled) await queue(client,visit,approvals,s,'welcome');
         return { reference, status: 'pending' };

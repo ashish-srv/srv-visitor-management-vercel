@@ -28,11 +28,11 @@ test('a verified proof binds phone and registration, is consumed once, and only 
   await f.db.query("UPDATE visitor_otp SET created_at=now()-interval '61 seconds'");const next={...body,requestKey:randomUUID()},second=await store.startPhoneVerification(next,send.send),prefill=await store.verifyPhone({...next,challengeId:second.challengeId,code:send.sent.code});assert.deepEqual(Object.keys(prefill.profile).sort(),['company','designation','email','name']);assert.equal(prefill.profile.company,'Example');assert(!JSON.stringify(prefill.profile).includes(registered.reference));
  }finally{await f.close();}
 });
-test('guests can self-register without OTP, reception records a reason, and cancelled/expired codes cannot verify',async()=>{
+test('public registration rejects missing phone verification, reception records a reason, and cancelled/expired codes cannot verify',async()=>{
  const f=await fixture();try{const store=makeStore(f.db,active),input={...f.input(),privacyConsent:true,company:'Example',designation:'Manager'};
   const app=createApi(store,active);
   const response=await app(new Request(active.APP_URL+'/api/public/visits',{method:'POST',headers:{origin:active.APP_URL},body:JSON.stringify({...input,verificationStatus:'verified'})}));
-  assert.equal(response.status,201);const self=(await store.list({},1,true)).rows[0];assert.equal(self.verification_status,'unverified');assert.equal(self.registered_by,'Guest');assert((await store.detail(self.id)).jobs.some(j=>j.kind==='arrival'));
+  assert.equal(response.status,403);assert.match((await response.json()).error,/Verify your mobile/);assert.equal((await store.list({},1,true)).total,0);
   input.requestKey=randomUUID();
   await assert.rejects(store.createVisit(input,{otpActive:true,staff:true}),/record why/);
   await store.createVisit({...input,unverifiedReason:'Visitor does not use WhatsApp'},{otpActive:true,staff:true,actor:'Reception User',enforceConsent:true});const v=(await store.list({},1,true)).rows.find(row=>row.registered_by==='Reception User');assert.equal(v.verification_status,'unverified');assert.equal(v.registered_by,'Reception User');assert((await store.detail(v.id)).jobs.some(j=>j.kind==='arrival'));

@@ -18,7 +18,8 @@ export function flowJobs(v,approvals,s,kind,env,extra={},admins=[]){
  function whatsapp(to,name,values,approval,stage){
   if(!s.whatsappEnabled||(stage==='entry_pass'&&!s.visitWhatsappReady)||!to||phones.has(to))return;phones.add(to);
   const components=[{type:'body',parameters:values.map(value=>({type:'text',text:flat(value)}))}];
-  if(approval)for(const [index,action]of ['approve','reject'].entries())components.push({type:'button',sub_type:'quick_reply',index:String(index),parameters:[{type:'payload',payload:'rms|'+action+'|'+approval.id+'|'+waSignature(approval.id,env.SESSION_SECRET)}]});
+  if(stage==='entry_pass')components.push({type:'button',sub_type:'url',index:'0',parameters:[{type:'text',text:flat(values[0])}]});
+  else if(approval)for(const [index,action]of ['approve','reject'].entries())components.push({type:'button',sub_type:'quick_reply',index:String(index),parameters:[{type:'payload',payload:'rms|'+action+'|'+approval.id+'|'+waSignature(approval.id,env.SESSION_SECRET)}]});
   add('whatsapp',to,{url:'https://graph.facebook.com/'+s.graphVersion+'/'+s.phoneNumberId+'/messages',body:{messaging_product:'whatsapp',to:to.replace(/^\+/,''),type:'template',template:{name,language:{code:s.templateLanguage},components}},...(stage?{_stage:stage}:{})});
  }
  function controls(a){return '<p><a href="'+e(hostLink(a,v,env,'approve'))+'">Approve</a> &nbsp; <a href="'+e(hostLink(a,v,env,'reject'))+'">Reject</a></p><p>Only selected hosts can decide. A rejection requires a reason. Any selected host can approve; all selected hosts must reject. Please keep your personal action links private.</p>';}
@@ -44,7 +45,7 @@ export function flowJobs(v,approvals,s,kind,env,extra={},admins=[]){
  }else if(kind==='entry_pass'){
   const content='<p>Hello '+e(v.visitor_name)+',</p><p>Your visit booking has been approved.</p>'+summary+'<p><strong>One-use entry pass:</strong> '+e(extra.code)+'<br/><strong>Expires:</strong> '+e(when(extra.expiresAt))+'</p><p>Provide this pass at reception. Entry is subject to the host’s availability confirmation on arrival.</p>';
   for(const to of new Set([v.email,...fixed.flatMap(a=>a.emails)]))mail(to,'Your visit entry pass',content,'entry_pass');
-  for(const to of new Set([...(v.whatsapp_consent?[v.phone]:[]),...fixed.flatMap(a=>a.phones)]))whatsapp(to,s.entryPassTemplate,[v.visitor_name,v.reference,extra.code,when(extra.expiresAt)],null,'entry_pass');
+  for(const to of new Set([...(v.whatsapp_consent?[v.phone]:[]),...fixed.flatMap(a=>a.phones)]))whatsapp(to,s.entryPassTemplate,[extra.code],null,'entry_pass');
  }else if(kind==='schedule'){
   adminSubject='Visit schedule changed';
   adminText=summary+'<p><strong>Previous schedule:</strong> '+e(when(extra.previous))+'<br/><strong>Changed by:</strong> '+e(extra.actor)+'<br/><strong>Reason:</strong> '+e(extra.reason)+'</p><p>The existing booking approval and entry-pass expiry are retained.</p>';

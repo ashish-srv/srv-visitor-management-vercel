@@ -61,15 +61,17 @@ test('existing decision and welcome templates work before the entry-pass templat
  }
 });
 
-test('only the new four-variable entry-pass template depends on its readiness switch',()=>{
- const extra={code:'482619',passId:randomUUID(),expiresAt:'2026-12-14T05:00:00.000Z'};
+test('only the Authentication Copy code entry-pass template depends on its readiness switch',()=>{
+ const extra={code:'012345',passId:randomUUID(),expiresAt:'2026-12-14T05:00:00.000Z'};
  const pending=flowJobs(visit,approvals,settings,'entry_pass',env,extra);
  assert(pending.length>0);assert(pending.every(j=>j.channel==='email'));
+ for(const j of pending){assert(j.payload.html.includes(extra.code));assert(j.payload.html.includes(visit.reference));assert.match(j.payload.html,/14 Dec 2026.*10:30.*IST/);}
  const jobs=wa(flowJobs(visit,approvals,{...settings,visitWhatsappReady:true},'entry_pass',env,extra));
  assert.deepEqual(jobs.map(j=>j.recipient).sort(),[visit.phone,host.phones[0],desk.phones[0]].sort());
  for(const j of jobs){
-  assert.equal(j.payload.body.template.name,'reception_entry_pass');assert.equal(j.payload.body.template.components.length,1);
-  const values=bodyValues(j);assert.deepEqual(values.slice(0,3),[visit.visitor_name,visit.reference,extra.code]);assert.match(values[3],/14 Dec 2026.*10:30.*IST/);
+  assert.equal(j.payload.body.template.name,'reception_entry_pass');
+  assert.deepEqual(j.payload.body.template.components,[{type:'body',parameters:[{type:'text',text:extra.code}]},{type:'button',sub_type:'url',index:'0',parameters:[{type:'text',text:extra.code}]}]);
+  assert.deepEqual(bodyValues(j),[extra.code]);
   assert.equal(j.payload._stage,'entry_pass');assert.equal(j.payload._passId,extra.passId);
  }
  const optedOut=wa(flowJobs({...visit,whatsapp_consent:false},approvals,{...settings,visitWhatsappReady:true},'entry_pass',env,extra));

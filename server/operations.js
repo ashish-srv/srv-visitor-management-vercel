@@ -9,6 +9,10 @@ export function checkoutToken(approval,visit,env){
 export const checkoutLink=(a,v,env)=>env.APP_URL.replace(/\/$/,'')+'/checkout#'+new URLSearchParams({token:checkoutToken(a,v,env)});
 export async function registerMembers(client,visit,input,context,env){
  let verified=false,verifiedAt=null;
+ if(context.phoneRequired&&!context.staff){
+  if(!context.otpActive)fail(503,'Phone verification is temporarily unavailable. Please ask reception to register your visit.');
+  if(!input.verificationProof)fail(403,'Verify your mobile number before submitting your visit.');
+ }
  if(input.verificationProof){
   const proof=verify(input.verificationProof,env.SESSION_SECRET,'phone_verified');
   if(proof.phone!==input.phone||proof.requestKey!==input.requestKey)fail(403,'Verify the mobile number used for this registration.');

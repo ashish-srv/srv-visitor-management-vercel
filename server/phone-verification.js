@@ -9,17 +9,17 @@ export function makePhoneStore(db,env){
  const first=r=>r.rows[0];
  return {
   async startPhoneVerification(body,send=fetch){
-   if(!otpReady(env))fail(503,'WhatsApp verification is unavailable. You can continue with an unverified visit.');
+   if(!otpReady(env))fail(503,'WhatsApp verification is unavailable. Please ask reception to register your visit.');
    const number=phone(body.phone),requestKey=body.requestKey;
    if(!number||!isUuid(requestKey)||body.consent!==true)fail(400,'Enter a mobile number and agree to receive its verification code.');
    const id=randomUUID(),code=String(randomInt(0,1000000)).padStart(6,'0');
    await db.transaction(async client=>{
     await client.query('SELECT id FROM settings WHERE id=true FOR UPDATE');
     const declined=first(await client.query("SELECT id FROM visitor_otp WHERE phone=$1 AND request_key=$2 AND delivery='declined' LIMIT 1",[number,requestKey]));
-    if(declined)fail(409,'Verification was declined for this registration. You can continue without verification.');
+    if(declined)fail(409,'Verification was declined for this registration. Please ask reception for assistance.');
     const recent=first(await client.query("SELECT count(*)::int AS count,max(created_at) AS latest FROM visitor_otp WHERE phone=$1 AND created_at>now()-interval '24 hours'",[number]));
     if(recent.latest&&Date.now()-new Date(recent.latest).getTime()<60000)fail(429,'Wait 60 seconds before requesting another code.');
-    if(recent.count>=10)fail(429,'Too many verification requests. You can continue with an unverified visit.');
+    if(recent.count>=10)fail(429,'Too many verification requests. Try again later or ask reception to register your visit.');
     await client.query('UPDATE visitor_otp SET cancelled_at=now() WHERE phone=$1 AND consumed_at IS NULL AND cancelled_at IS NULL',[number]);
     await client.query("INSERT INTO visitor_otp(id,phone,request_key,code_hash,expires_at) VALUES($1,$2,$3,$4,now()+interval '5 minutes')",[id,number,requestKey,hash(id,code,env)]);
    });
@@ -30,7 +30,7 @@ export function makePhoneStore(db,env){
    }catch{}
    // No code is persisted or added to the existing notification queue.
    await db.query('UPDATE visitor_otp SET delivery=$1,provider_id=$2 WHERE id=$3',[accepted?'sent':'failed',providerId,id]);
-   if(!accepted)fail(502,'The verification code could not be delivered. Try again after a minute or continue without verification.');
+   if(!accepted)fail(502,'The verification code could not be delivered. Try again after a minute or ask reception for assistance.');
    const saved=(await db.query('SELECT expires_at FROM visitor_otp WHERE id=$1',[id])).rows[0];
    return {challengeId:id,expiresAt:new Date(saved.expires_at).toISOString(),resendAfter:60};
   },
@@ -47,8 +47,8 @@ export function makePhoneStore(db,env){
     return{id:row.id};
    });
    if(result.error)fail(400,result.error);
-   const saved=first(await db.query('SELECT id AS "profileId",name,email,company,designation,drive_file_id<>\'\' AS "hasPhoto" FROM visitor_profiles WHERE phone=$1 AND phone_verified=true',[number]));
-   const profile=saved||first(await db.query("SELECT visitor_name AS name,email,company,designation FROM visits WHERE phone=$1 AND verification_status='verified' ORDER BY created_at DESC LIMIT 1",[number]))||null;
+   const saved=first(await db.query('SELECT id AS "profileId",name,email,company,designation,drive_file_id<>\'\' AS "hasPhoto" FROM visitor_profiles WHERE phone=$1 ORDER BY phone_verified DESC,updated_at DESC LIMIT 1',[number]));
+   const profile=saved||first(await db.query("SELECT visitor_name AS name,email,company,designation FROM visits WHERE phone=$1 ORDER BY created_at DESC LIMIT 1",[number]))||null;
    return {proof:sign({purpose:'phone_verified',id:result.id,phone:number,requestKey:body.requestKey,exp:Date.now()+1800000},env.SESSION_SECRET),profile};
   },
   async cancelPhoneVerification(body){

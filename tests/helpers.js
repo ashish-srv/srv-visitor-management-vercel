@@ -1,3 +1,4 @@
+import {sign} from '../server/security.js';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {PGlite} from '@electric-sql/pglite';
@@ -14,3 +15,10 @@ export async function fixture(){
  async function created(i=input()){const r=await store.createVisit(i),visit=(await store.list({},1,true)).rows.find(v=>v.reference===r.reference);return{visit,detail:await store.detail(visit.id)};}
  return{pg,db,store,people,input,created,close:()=>pg.close()};
 }
+
+export async function verifiedInput(f,input=f.input()){
+ const id=randomUUID();
+ await f.db.query("INSERT INTO visitor_otp(id,phone,request_key,code_hash,expires_at,verified_at,delivery) VALUES($1,$2,$3,'fictional-unused-hash',now()+interval '5 minutes',now(),'sent')",[id,input.phone,input.requestKey]);
+ return{...input,verificationProof:sign({purpose:'phone_verified',id,phone:input.phone,requestKey:input.requestKey,exp:Date.now()+1800000},env.SESSION_SECRET)};
+}
+export const otpRuntime={...env,OTP_ENABLED:'true',OTP_ROUTER_ISOLATED:'true',OTP_DELIVERY_URL:'https://automation.example/visitor-phone-otp',OTP_DELIVERY_SECRET:'fictional-dedicated-otp-secret-32-characters'};

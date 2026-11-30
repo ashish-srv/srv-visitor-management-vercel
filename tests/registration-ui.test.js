@@ -9,16 +9,18 @@ const {createRoot}=await import('react-dom/client'),{default:RegistrationPanel}=
 const change=(node,value)=>act(()=>{Object.getOwnPropertyDescriptor(node instanceof window.HTMLSelectElement?window.HTMLSelectElement.prototype:node instanceof window.HTMLTextAreaElement?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype,'value').set.call(node,value);node.dispatchEvent(new window.Event(node instanceof window.HTMLSelectElement?'change':'input',{bubbles:true}));});
 const field=label=>[...document.querySelectorAll('label.field')].find(l=>l.querySelector('span')?.textContent.startsWith(label))?.querySelector('input,select,textarea');
 const click=text=>act(async()=>{[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===text).click();});
-const config={enabled:true,officeName:'SRV Media',offices:['Pune','Kolkata','Delhi'],whatsappEnabled:true,otpEnabled:false,selfiesAvailable:false,selfiesRequired:false,pocs:[{id:'pune-id',name:'Pune Host',designation:'Director',offices:['Pune']},{id:'kolkata-id',name:'Kolkata Host',offices:['Kolkata']},{id:'legacy-id',name:'All Office Host',offices:[]}]};
+const config={enabled:true,phoneVerificationRequired:true,officeName:'SRV Media',offices:['Pune','Kolkata','Delhi'],whatsappEnabled:true,otpEnabled:true,selfiesAvailable:false,selfiesRequired:false,pocs:[{id:'pune-id',name:'Pune Host',designation:'Director',offices:['Pune']},{id:'kolkata-id',name:'Kolkata Host',offices:['Kolkata']},{id:'legacy-id',name:'All Office Host',offices:[]}]};
+async function verifyPublic(phone='9876543210'){await change(field('Lead visitor mobile'),phone);await act(()=>document.querySelector('.verification-panel .check-label input').click());await click('Send code');await change(field('Six-digit code'),'123456');await click('Verify');}
+function otpResponse(path){if(path==='/public/phone/send')return{challengeId:'fictional-challenge'};if(path==='/public/phone/verify')return{proof:'fictional-phone-proof',profile:null};}
 test('registration defaults to India, filters hosts by office and adds named group members without submitting',async()=>{
- let submits=0;const api=async path=>{if(path==='/public/config')return config;submits++;return{};},root=createRoot(document.getElementById('root'));await act(async()=>root.render(h(RegistrationPanel,{api})));
- assert.equal(field('Country code').value,'91');assert(document.querySelector('svg[aria-label="India flag"]'));assert.equal(field('Office visiting').value,'Pune');
+ let submits=0;const api=async path=>{if(path==='/public/config')return config;const otp=otpResponse(path);if(otp)return otp;submits++;return{};},root=createRoot(document.getElementById('root'));await act(async()=>root.render(h(RegistrationPanel,{api})));
+ assert.equal(field('Country code').value,'91');assert(document.querySelector('svg[aria-label="India flag"]'));await verifyPublic();assert.equal(field('Office visiting').value,'Pune');
  await act(()=>document.querySelector('.multi-trigger').click());assert(document.body.textContent.includes('Pune Host (Director)'));assert(!document.body.textContent.includes('Kolkata Host'));await click('Cancel');
  await change(field('Office visiting'),'Kolkata');await act(()=>document.querySelector('.multi-trigger').click());assert(!document.body.textContent.includes('Pune Host'));assert(document.body.textContent.includes('Kolkata Host'));assert(document.body.textContent.includes('All Office Host'));await click('Cancel');
  await change(field('Registration type'),'group');assert(field('Visitor 2 full name'));await click('Add visitor');assert(field('Visitor 3 full name'));assert(document.body.textContent.includes('3 visitors in total'));assert.equal(submits,0);await act(async()=>root.unmount());
 });
-test('visitors may register without OTP, while reception has a required reason field',async()=>{
- const api=async()=>({...config,otpEnabled:true}),root=createRoot(document.getElementById('root'));await act(async()=>root.render(h(RegistrationPanel,{api})));assert(![...document.querySelectorAll('button')].find(b=>b.textContent.includes('Register my visit without verification')).disabled);assert(!field('Reason for unverified'));assert(document.body.textContent.includes('WhatsApp verification is optional'));
+test('public visitors must verify first, while reception has an explicit unverified reason field',async()=>{
+ const api=async()=>({...config,otpEnabled:true}),root=createRoot(document.getElementById('root'));await act(async()=>root.render(h(RegistrationPanel,{api})));assert(document.querySelector('.submit-button').disabled);assert(!field('Reason for unverified'));assert(document.body.textContent.includes('Phone verification is required'));
  await act(async()=>root.render(h(RegistrationPanel,{api,assisted:true})));assert(field('Reason for unverified registration').required);await act(async()=>root.unmount());
 });
 test('checkout identifies prior actors and submits only the remaining members on explicit confirmation',async()=>{
@@ -33,6 +35,7 @@ test('selfie registration identifies failed stages, reuses a saved photo on retr
  const api=async(path,body)=>{
   calls.push({path,body});
   if(path==='/public/config')return {...config,selfiesAvailable:true};
+  const otp=otpResponse(path);if(otp)return otp;
   if(path==='/public/photos/prepare')throw new Error('This old permission endpoint is unavailable.');
   if(path==='/public/photos'){if(++photoCalls===1)throw new Error('The upload is too large. Please take the photo again.');return{id:'saved-photo',name:body.name,size:1000};}
   if(path==='/public/visits'){if(++visitCalls===1)throw new Error('The request timed out. Please retry.');return{reference:'VIS-PHOTO-RETRY'};}
@@ -45,7 +48,7 @@ test('selfie registration identifies failed stages, reuses a saved photo on retr
  const root=createRoot(document.getElementById('root'));
  try{
   await act(async()=>root.render(h(RegistrationPanel,{api})));
-  await change(field('Full name'),'Phone Visitor');await change(field('Email address'),'visitor@example.com');await change(field('Lead visitor mobile'),'9999999999');await change(field('Company name'),'Example');await change(field('Designation'),'Guest');await change(field('Someone not listed?'),'Test Host');await change(field('Purpose of visit'),'Meeting');
+  await verifyPublic('9999999999');await change(field('Full name'),'Phone Visitor');await change(field('Email address'),'visitor@example.com');await change(field('Company name'),'Example');await change(field('Designation'),'Guest');await change(field('Someone not listed?'),'Test Host');await change(field('Purpose of visit'),'Meeting');
   await act(()=>document.querySelector('.consent input').click());
   const file=document.querySelector('input[type=file]');Object.defineProperty(file,'files',{value:[new window.File(['test-photo'],'photo.jpg',{type:'image/jpeg'})]});
   await act(async()=>file.dispatchEvent(new window.Event('change',{bubbles:true})));

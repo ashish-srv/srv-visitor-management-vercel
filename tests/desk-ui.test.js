@@ -18,7 +18,7 @@ test('desk-assisted worker form permits missing phone/email and records the no-v
  try{
   await act(async()=>root.render(h(Registration,{api,assisted:true,staffUser:user})));
   assert.equal(field('Office visiting').value,'Kolkata');
-  await change(field('Visitor category'),'service');
+  await change(field('Registration category'),'worker');
   await act(()=>[...document.querySelectorAll('label')].find(l=>l.textContent.includes('Visitor has no mobile number')).querySelector('input').click());
   assert.equal(field('Lead visitor mobile').required,false);assert.equal(field('Email address').required,false);
   await change(field('Full name'),'Repair Worker');await change(field('Someone not listed?'),'Facilities Host');await change(field('Purpose of visit'),'Water filter repair');

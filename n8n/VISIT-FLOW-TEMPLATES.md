@@ -1,64 +1,63 @@
 # Verified-entry WhatsApp templates
 
-Only **one additional template** is required: `reception_entry_pass`. Keep the existing approved templates, body-variable orders and quick-reply buttons unchanged. No new booking, arrival or VIP template is used.
+Only one additional template is needed for the entry pass. Use the approved **Authentication / Copy code** template name you created, for example `reception_entry_pass_new`. Keep all other existing approved templates unchanged.
 
-## New template: reception_entry_pass
+## Entry-pass Authentication template
 
-Language: English (`en`, matching the approved language in app settings). Body only; no header variables, footer variables or buttons.
+- Category: Authentication.
+- Language: English (`en`, matching the app).
+- Code delivery: Copy code.
+- Content: Meta supplies the preset verification-code text. Do not paste the former four-variable custom body.
+- Body variable {{1}}: the six-digit entry pass, for example `012345`.
+- Button: the same code is supplied to the Copy code button.
+- Leave the optional minute-based expiry warning off for this 15-day visit pass. The actual deadline remains visible in the email and staff application.
+- Android package/signature fields are unnecessary for Copy code.
 
-```text
-*Your SRV Media entry pass*
+The sender supplies this structure:
 
-Hello {{1}},
-Your visit booking has been approved.
-
-*Visit reference:* {{2}}
-*Entry pass:* {{3}}
-*Valid until:* {{4}}
-
-Please give this one-use pass at reception when you arrive. Your host will confirm availability before you enter.
-
-SRV Media
+```json
+[
+  {"type":"body","parameters":[{"type":"text","text":"012345"}]},
+  {"type":"button","sub_type":"url","index":"0","parameters":[{"type":"text","text":"012345"}]}
+]
 ```
 
-| Variable | Meaning | Sample |
-| --- | --- | --- |
-| {{1}} | Visitor name | Ashish Sharma |
-| {{2}} | Visit reference | VIS-EXAMPLE0001 |
-| {{3}} | Six-digit entry pass | 482619 |
-| {{4}} | Exact expiry, in IST | 14 Dec 2026, 10:30 am IST |
+The app preserves leading zeroes. It generates the pass after booking approval and sends it to the opted-in guest and configured fixed recipients. Email still includes the guest name, visit reference, code and exact expiry in IST.
 
-The app sends four body variables in this order. SRV Media is fixed text. The pass expires exactly 15 days after registration, not 15 days after approval; rescheduling does not extend it. It is verified by desk staff and does not itself admit the guest. A fresh host approval on actual arrival is still required.
+The pass is valid for one entry and expires exactly 15 days after registration. Rescheduling does not extend it. Meta's message validity period controls delivery retries, independently of the pass deadline enforced by the app.
 
-Submit the proposed content for Meta review. After approval, set **Entry-pass WhatsApp template** to `reception_entry_pass` and turn on **Entry-pass WhatsApp template is approved and ready** under Manage → Messaging & welcome → Desk verification and advance visits. The global WhatsApp switch and visitor consent still apply.
+Once the template is Active/Approved, set its exact name under **Manage → Messaging & welcome → Entry-pass WhatsApp template (Authentication / Copy code)** and enable **Entry-pass WhatsApp template is approved and ready**. Until then, passes use email. Existing WhatsApp templates work independently of this readiness switch.
 
-Until the pass switch is on, entry passes go by email. The other existing WhatsApp templates continue working when the global WhatsApp switch is on. The stored compatibility key `visitWhatsappReady` now applies only to the entry-pass template.
+This corrects the earlier four-variable custom-template draft. The sender now requires the Authentication Copy code format. Use a fresh test registration after changing settings; queued message payloads are immutable.
 
-This is a physical visit pass, separate from the existing five-minute phone-verification code. Keep the phone-verification template and Workflow 04 unchanged. If Meta asks for a category or content change, review it before enabling the pass switch.
+References: [Meta Authentication templates](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/authentication-templates/authentication-templates), [Copy code](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/authentication-templates/copy-code-button-authentication-templates), [Message delivery TTL](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/time-to-live).
 
-## Existing templates reused without changes
+## Two separate codes
 
-| Event | Configured template | Body variables, in order | Buttons |
+| Code | When | Purpose | Validity |
 | --- | --- | --- | --- |
-| Host request after arrival is verified | `requestTemplate`, currently `reception_visitor_approval` | Company, visitor, hosts, purpose, visitor phone, reference | Approve, Reject |
-| Informational arrival alert to fixed recipients | `arrivalTemplate`, currently `reception_visitor_arrival` | Company, visitor, hosts, purpose, visitor phone, reference | None |
-| Booking approved | `approvedTemplate`, currently `reception_visit_approved` | Visitor, company, reference, approving host | None |
-| Booking rejected | `rejectedTemplate`, currently `reception_visit_rejected` | Visitor, company, reference, rejection reason(s) | None |
-| Optional guest welcome after arrival verification | `welcomeTemplate`, currently `reception_visitor_welcome` | Visitor, reference | None |
-| Five-minute mobile verification | `reception_phone_verification` in Workflow 04 | Existing OTP contract | Existing Copy code |
+| Phone verification | Before public registration can continue | Prove access to the number and reveal saved details for a returning visitor | Five minutes to enter the code |
+| Visit entry pass | After the host approves that booking | Reception verifies the approved visit on arrival | One use; 15 days from registration |
 
-The app respects the existing names configured in Manage. There are no separate booking-request, booking-alert, arrival-request or VIP-template fields.
+For New, Returning and Service / Worker visitors on the public form, phone OTP is mandatory. VIP registration is available only through staff login. Saved details appear only after verification. Every new visit is a separate record, with a new booking approval and entry pass. Reception verifies the pass, then the host gives a fresh availability decision before actual entry. This final host response does not issue a third OTP.
 
-Quick replies retain Approve at index 0 and Reject at index 1, with signed `rms|` payloads identifying the actual-arrival approval record. A selected host who is also a fixed recipient receives one host request per channel, with no duplicate informational arrival alert. Other fixed recipients receive no approval buttons.
+Authenticated reception can reuse a saved verified profile without repeating the public phone OTP. Unverified guest/service registrations require staff assistance and a reason. VIP creation is restricted to permitted staff; VIP entry/exit follows the existing desk-confirmed process without OTP.
 
-## Email-only events
+Workflow 04 continues to deliver only the five-minute phone-verification code. Entry passes go through the existing Workflow 01 saved-job queue. No new workflow or credential is needed.
 
-Advance booking approval requests, booking registration receipts, VIP information, schedule changes, actual-entry confirmations, exit-code requests and checkout confirmations use email. Booking approved/rejected outcomes still use the existing WhatsApp templates for fixed recipients and opted-in guests.
+## Existing templates reused
 
-No booking WhatsApp request falsely announces that a future visitor is already at reception. The existing arrival templates are used only after reception verifies actual arrival.
+| Event | Template setting / current name | Body variables in order | Buttons |
+| --- | --- | --- | --- |
+| Host request after arrival verification | `requestTemplate` / `reception_visitor_approval` | Company, visitor, hosts, purpose, visitor phone, reference | Approve, Reject |
+| Fixed-recipient arrival alert | `arrivalTemplate` / `reception_visitor_arrival` | Company, visitor, hosts, purpose, visitor phone, reference | None |
+| Booking approved | `approvedTemplate` / `reception_visit_approved` | Visitor, company, reference, approving host | None |
+| Booking rejected | `rejectedTemplate` / `reception_visit_rejected` | Visitor, company, reference, reason(s) | None |
+| Optional welcome after arrival verification | `welcomeTemplate` / `reception_visitor_welcome` | Visitor, reference | None |
+| Five-minute phone verification | `reception_phone_verification` in Workflow 04 | Existing authentication code contract | Existing Copy code |
 
-## Workflows and activation
+Booking requests, VIP information, schedule changes, actual-entry confirmations, exit codes and checkout confirmations use email. Booking approved/rejected outcomes can use the existing WhatsApp templates for fixed recipients and opted-in guests.
 
-Workflow 01 already delivers the saved email/WhatsApp payloads. Workflow 02 processes the existing signed host buttons. The shared incoming router, CSAT workflows and five-minute OTP sender need no change for this template correction.
+A host who is also fixed receives one actionable arrival request per channel. Quick replies still use signed `rms|` payloads. The shared router, CSAT workflows, phone OTP sender and existing arrival/decision/welcome contracts are unchanged.
 
-The verified-entry lifecycle remains disabled by default. Follow [the rollout guide](../VISIT-FLOW-UPGRADE.md) for controlled testing and activation; template approval alone does not turn on the lifecycle.
+Follow [the rollout guide](../VISIT-FLOW-UPGRADE.md) for activation. The new verified-entry lifecycle remains off by default; template approval alone does not activate it.

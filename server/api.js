@@ -129,7 +129,7 @@ export function createApi(store, env = process.env, dependencies = {}) {
       }
       if (path === '/api/public/config' && method === 'GET') {
         const s=await store.settings(),people=await store.people(),google=await storage.status();
-        return json({officeName:s.officeName,enabled:s.enabled,whatsappEnabled:s.whatsappEnabled,visitFlowEnabled:s.visitFlowEnabled&&env.VISIT_FLOW_READY==='true',offices,otpEnabled:otpReady(env),selfiesRequired:s.selfiesRequired,selfiesAvailable:google.connected,
+        return json({officeName:s.officeName,enabled:s.enabled,whatsappEnabled:s.whatsappEnabled,visitFlowEnabled:s.visitFlowEnabled&&env.VISIT_FLOW_READY==='true',offices,otpEnabled:otpReady(env),phoneVerificationRequired:true,selfiesRequired:s.selfiesRequired,selfiesAvailable:google.connected,
           pocs:people.filter(p=>p.active&&p.is_poc).map(({id,name,designation,department,photo_url,offices})=>({id,name,designation,department,photo_url,offices}))});
       }
       if(path==='/api/public/phone/send'&&method==='POST'){
@@ -162,7 +162,7 @@ export function createApi(store, env = process.env, dependencies = {}) {
       if (path === '/api/public/visits' && method === 'POST') {
         requireOrigin(request,new URL(env.APP_URL).origin);
         await store.rateLimit('submit:' + ipKey(request,env.SESSION_SECRET),20,600);
-        const result=await store.createVisit(visitInput(await parse(request)),{enforceConsent:true});
+        const result=await store.createVisit(visitInput(await parse(request)),{enforceConsent:true,phoneRequired:true,otpActive:otpReady(env)});
         background();await dispatch(env);return json(result,201);
       }
       if(path==='/api/checkout/view'&&method==='POST'){

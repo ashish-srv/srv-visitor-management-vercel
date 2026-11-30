@@ -1,7 +1,8 @@
 import {fail,text,isUuid} from './domain.js';
 export function flowInput(body,{staff=false}={}){
  const category=body.visitorCategory||'regular';
- if(!['regular','service','vip'].includes(category)||!staff&&category!=='regular')fail(403,'Only authorised staff can register service or VIP visitors.');
+ if(!['regular','service','vip'].includes(category))fail(400,'Choose a valid visitor category.');
+ if(!staff&&category==='vip')fail(403,'Only authorised staff can register VIP visitors.');
  const profileId=body.profileId||'';
  if(profileId&&!isUuid(profileId))fail(400,'Choose a valid visitor profile.');
  let scheduledAt=null;

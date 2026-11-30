@@ -39,7 +39,7 @@ export function makeVisitFlowStore(db,env,{audit,settings,arrivalsReady}){
    if(proof.phone!==input.phone||proof.requestKey!==input.requestKey)fail(403,'Verify the mobile used for this visit.');
    const challenge=first(await c.query("SELECT id FROM visitor_otp WHERE id=$1 AND phone=$2 AND request_key=$3 AND verified_at IS NOT NULL AND consumed_at IS NULL AND cancelled_at IS NULL AND verified_at>now()-interval '30 minutes'",[proof.id,input.phone,input.requestKey]));
    if(!challenge)fail(403,'Mobile verification expired. Verify again.');verified=true;
-   p=first(await c.query('SELECT * FROM visitor_profiles WHERE phone=$1 AND phone_verified=true',[input.phone]));
+   p=first(await c.query('SELECT * FROM visitor_profiles WHERE phone=$1 ORDER BY phone_verified DESC,updated_at DESC LIMIT 1 FOR UPDATE',[input.phone]));
   }
   if(context.staff&&input.profileId){
    p=first(await c.query('SELECT * FROM visitor_profiles WHERE id=$1',[input.profileId]));if(!p)fail(404,'Visitor profile not found.');

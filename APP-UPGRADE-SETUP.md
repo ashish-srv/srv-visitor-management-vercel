@@ -16,7 +16,7 @@ Use the Google account that should own these files. This is a separate authoriza
 
 1. In Google Cloud, enable **Google Drive API** and **Google Sheets API** for the OAuth client project.
 2. Add this Authorized redirect URI to the Web application OAuth client, keeping all CSAT and sign-in URIs:
-   `https://srv-visitor-management-vercel.vercel.app/api/storage/google/callback`
+   `https://srv-visitor-management.vercel.app/api/storage/google/callback`
 3. The existing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET can be used. For a separate storage client, set GOOGLE_STORAGE_CLIENT_ID and GOOGLE_STORAGE_CLIENT_SECRET in Vercel Production and redeploy.
 4. Sign in as Super Admin. Open Manage > Google storage & history > Connect my Google Drive. Select your intended owner account and grant the requested access. Workspace policies may require administrator approval. Use an appropriate Internal or published OAuth configuration for long-lived offline access rather than an External Testing grant.
 5. The app creates **SRV Visitor Management** in that account's My Drive and a **SRV Visitor History** Sheet in it. It requests `drive.file`, not access to every Drive file. Refresh tokens are encrypted in Neon using a key derived from SESSION_SECRET. Rotating that secret requires reconnecting storage.
@@ -31,7 +31,7 @@ Google docs: [file-scoped authorization](https://developers.google.com/workspace
 ## Reception and checkout
 
 - Super Admin can delegate **Check in and check out visitors** and **View private visitor selfies** to any Admin or Application User. Enable **View dashboard and all visitor history** before granting either permission. Existing accounts with only one attendance action keep it until their access is edited.
-- Guests can register without WhatsApp verification and still request host approval. The visit is marked unverified. Reception can also assist using Register visitor. Once OTP is enabled, staff-assisted unverified registration records the operator and their reason.
+- Public New, Returning and Service / Worker registration requires phone OTP before continuing. VIP registration remains inside the staff application, with VIP management permission required for a new VIP. After verification, returning details are filled automatically. Guests without WhatsApp use reception-assisted registration, where an authorized operator records the unverified status and reason.
 - Individual and Group registrations retain each name, photos when enabled, headcount, office, lead company/designation and the selected hosts. Only the lead phone can be verified. Registration counts as arrival, including visits later rejected.
 - Host arrival emails include a personal checkout link. After approval, hosts also receive a departure email request, and their response page links to checkout. Reception can record checkout from Visit information.
 - Opening any link performs no checkout. Confirming records the selected members, actual departure time in IST, recording time, actor and channel. The first confirmation for each member is immutable. Other email/WhatsApp entry points use this same checkout endpoint and show who already checked out each person. Remaining group members stay actionable.
@@ -39,9 +39,9 @@ Google docs: [file-scoped authorization](https://developers.google.com/workspace
 - Routine visit-history deletion and its permissions are removed. The old cleanup endpoints cannot delete records, even with a former password or preview token. Notification retention can be designed separately; this update does not purge existing records.
 - Visitor-year/all-time/today totals count people. Approval counts count registrations. Historical office values are left unassigned and included in unfiltered totals.
 
-## OTP — prepared, intentionally disabled
+## OTP — mandatory for public registration
 
-No SMS is included. Leave **OTP_ENABLED=false** and **OTP_ROUTER_ISOLATED=false** until the later workflow work is finished. Codes never enter Visitor Workflow 01's notification queue.
+No SMS is included. Public New, Returning and Service / Worker registration requires phone verification. Configure and test Workflow 04 and shared-router isolation before enabling **OTP_ENABLED=true** and **OTP_ROUTER_ISOLATED=true**. Until those checks pass, leave them false: the public form directs guests to reception, where authorized staff can register unverified visitors with a reason. Codes never enter Visitor Workflow 01's notification queue.
 
 The app sends a six-digit code only to a dedicated OTP_DELIVERY_URL, using a separate x-visitor-otp-secret header. Set OTP_DELIVERY_SECRET to a random secret of at least 32 characters later. The future workflow must send the authentication template `reception_phone_verification`, language `en`, Copy code button, five-minute expiry and five-minute delivery TTL. It must return JSON `{ "accepted": true, "messageId": "wamid..." }` only after Meta accepts the message. A generic HTTP 200 is insufficient.
 

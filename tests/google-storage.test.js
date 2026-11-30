@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,randomBytes} from 'node:crypto';
 import sharp from 'sharp';
-import {fixture,env} from './helpers.js';
+import {fixture,env,verifiedInput,otpRuntime} from './helpers.js';
 import {createGoogleStorage,seal,unseal} from '../server/google-storage.js';
 import {createApi} from '../server/api.js';
 import {sign} from '../server/security.js';
@@ -196,7 +196,7 @@ test('direct photo upload and a lost registration response recover one visit wit
  const f=await fixture();try{
   await connect(f);
   const storage=createGoogleStorage(f.db,storageEnv,{storageClientFactory:client,fetch:async()=>Response.json({id:'retry-drive-file'})});
-  const app=createApi(f.store,env,{storage}),input={...f.input(),company:'Example',designation:'Guest',privacyConsent:true};
+  const app=createApi(f.store,otpRuntime,{storage}),input=await verifiedInput(f,{...f.input(),company:'Example',designation:'Guest',privacyConsent:true});
   const photo=await sharp({create:{width:640,height:480,channels:3,background:'#776655'}}).jpeg().toBuffer();
   const post=(path,body)=>app(new Request(env.APP_URL+path,{method:'POST',headers:{origin:env.APP_URL,'content-type':'application/json'},body:JSON.stringify(body)}));
   const upload=await post('/api/public/photos',{requestKey:input.requestKey,phone:input.phone,privacyConsent:true,memberId:input.requestKey,name:input.name,photoData:'data:image/jpeg;base64,'+photo.toString('base64')});

@@ -98,3 +98,6 @@ This is source preparation only. No live database, GitHub repository, Vercel pro
 ## Verified entry upgrade (disabled by default)
 
 See [the rollout and desk guide](VISIT-FLOW-UPGRADE.md) for Staff accounts, saved profiles, 15-day entry passes, fresh host approval on arrival and email-only departures. The new flow requires both server and application switches. Existing visits and CSAT integrations retain their original behavior. Only the entry pass needs a new WhatsApp template; existing templates handle arrival requests, fixed alerts, decisions and welcome. See [the entry-pass template and mappings](n8n/VISIT-FLOW-TEMPLATES.md).
+
+
+Public New, Returning and Service/Worker registrations require phone OTP before continuing. The first OTP verifies the phone and retrieves saved details; the separate entry pass follows host booking approval when verified entry is enabled. VIP registration is available only to authorized staff. Reception can also register unverified workers or guests without a mobile number, recording a reason. The new entry-pass sender uses Authentication Copy code; see the template guide above.

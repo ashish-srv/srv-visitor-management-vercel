@@ -28,7 +28,7 @@ Open **Desk workspace** after signing in. It has visit search, office/attendance
 
 Saved profiles can be found by name or full mobile number with country code. An exactly six-digit search is reserved for VIP mobile suffix lookup. If several profiles match, staff must choose and confirm the correct identity. A saved profile does not automatically create an entry: **Register new visit** creates another booking/attendance record. Saved mobile numbers are retained; a changed number requires a fresh profile/verification.
 
-Public returning guests must complete the existing five-minute mobile OTP to prefill saved details. Desk staff can reuse a saved profile directly. Unverified public registration remains available. Desk can register a service/worker guest without phone or email, with a reason; manual arrival still needs the regular host approval stages. Manual departure of a guest without a phone also requires a reason.
+Public New, Returning and Service/Worker visitors must complete the existing five-minute mobile OTP before registration. Returning details appear only after verification. Desk staff can reuse a saved profile directly; unverified registration is available only to authorized staff, with a reason. Desk can register a service/worker guest without phone or email, with a reason; manual arrival still needs the regular host approval stages. Manual departure of a guest without a phone also requires a reason.
 
 ## Super Admin email preferences
 
@@ -58,3 +58,13 @@ Existing verified legacy visitors seed saved profiles. Unverified historical num
 No new n8n credential is needed for the app changes. Workflow 01 already sends the saved job payloads; Workflow 02 already processes signed `rms|` buttons. Booking email actions and actual-arrival WhatsApp buttons use different approval IDs to distinguish stages. Workflow 04 remains the five-minute mobile OTP sender. Actual provider delivery and production concurrency must still be checked during the controlled test.
 
 Turning the registration switch off stops new bookings; existing flow-version-2 bookings remain manageable. Keep the code and database upgrade when rolling back activation so their host links and queued jobs can finish. A deployment does not itself switch on the new flow.
+
+## Registration categories and mandatory public verification
+
+The public form starts with New visitor, Returning visitor and Service / Worker choices. All three require WhatsApp phone OTP before personal/visit fields appear. The staff form also includes VIP guest. Verified returning details are filled in automatically; new visitors fill in their details. Changing the mobile hides saved details and requires verification again.
+
+Public visitors can register service visits but cannot register themselves as VIPs. Service visits follow the normal host-approval process. Authorized staff use Register visitor / Desk workspace: Returning visitor can look up a full mobile, and VIP can look up the last six digits and select a saved profile. Creating a new VIP requires the VIP-management permission. Reception can record unverified service guests without a mobile, with a reason.
+
+Mandatory public phone verification applies to both the original and verified-entry registration flows. Keep Workflow 04 and its existing OTP/isolation configuration active. If verification is unavailable, guests are directed to reception. Staff-assisted unverified registration remains available. Previously saved visits and idempotent submission recovery are preserved.
+
+For the entry pass, use an Authentication Copy code template. WhatsApp receives only the pass code, in the body and Copy code button; email and the app contain the visit reference and actual expiry. See [the corrected template contract](n8n/VISIT-FLOW-TEMPLATES.md).
